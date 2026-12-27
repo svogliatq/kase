@@ -1,45 +1,51 @@
-# ARKION 0.3.4 — Edizione Italiana + Host Rust (WebView2)
+<p align="center">
+  <img src="assets/kase_preview_256.png" alt="KASE Browser" width="96" />
+</p>
 
-Progetto pulito generato a partire dall'analisi di `ARKION-Setup.exe` (0.3.4), **senza alterare l'eseguibile originale né eludere i suoi controlli SHA-256 integrati**.
+<h1 align="center">KASE Browser</h1>
 
-## Cosa contiene questo progetto
+<p align="center">
+  Browser leggero, veloce e minimalista per Windows scritto in <strong>Rust + WebView2</strong>.<br/>
+  Zero bloat, animazioni fluide a 120–144 Hz, estensioni Chromium MV3 e ottimizzazione Zero-Lag Gaming.
+</p>
 
-- `ui/` — Interfaccia grafica originale ARKION 0.3.4 **tradotta integralmente in italiano** (con **English** e **Русский** selezionabili in tempo reale da *Personalizza → Lingua dell'interfaccia*) e micro-ottimizzata senza alterare il design né la fisica delle animazioni:
-  - `ui/index.html` — Struttura HTML in italiano (`lang="it"`).
-  - `ui/ui.js` — Tutte le 470 stringhe di interfaccia tradotte, scorciatoia `!w` su `it.wikipedia.org`, suggerimenti offline italiani, date/mesi/formati `it-IT`, ricerca impostazioni con parole chiave italiane, fix tooltip chiusura (`#exit`), compatibilità ponte IPC sia per WebView2 diretto sia per Rust `wry`.
-  - `ui/scene.js` — Animazioni Canvas 2D dei capelli, battito di ciglia e pioggia di meteore identiche all'originale, con cache dei `Path2D` statici delle ciglia e curve dirette Canvas 2D (zero allocazioni `Path2D` per frame durante il rendering!).
-  - `ui/style.css` — Stile ed easing originali al 100%, più piccolo rifinimento per etichette italiane più lunghe e `contain: layout style` su `#visual` e `#meteors`.
-  - `ui/luna.png`, `ui/mark.svg`, `ui/word.svg` — Asset originali intatti.
-- `Cargo.toml` e `src/main.rs` — Host nativo **in Rust** basato su `winit` + `wry` (**Microsoft Edge WebView2**), senza Electron e con rendering GPU accelerato.
+---
 
-## Funzionalità dell'host Rust attualmente implementate vs da completare
+## Funzionalità principali (`0.4.2`)
 
-Già implementate in `src/main.rs`:
-- Finestra borderless nativa (trascinamento, riduci a icona, ingrandisci, chiudi).
-- Protocollo locale `arkion://localhost/` con protezione da path traversal.
-- Schede web come WebView2 figli nativi (profilo normale + profilo incognito + profilo `[TCP]` con `--disable-quic`).
-- Ponte IPC bidirezionale compatibile con `ui/ui.js` (`go`, `private`, `compat`, `activate`, `close`, `back`, `next`, `reload`, `stop`, `zoom`, `mute`, `panel-box`, `panel-close`, `hintbox`, `https-on/off`, `protect-*`, `clear`, impostazioni Windows).
+- **Host nativo in Rust (`winit` + `wry` / WebView2)**: ~22 MB di RAM host, pacchetto portabile sotto **1 MB** (`KASE.exe` + `ui/`), finestra borderless Windows 11 con angoli arrotondati e Snap Layouts.
+- **Motore Overlay Nativo**: pillola permessi (microfono/fotocamera), Toast e suggerimenti barra indirizzi flottanti sopra qualsiasi sito o video senza mai nascondere la scheda attiva (**0% CPU/GPU a riposo**, zero `backdrop-filter`).
+- **Estensioni Chromium MV3**: importa e gestisci estensioni (uBlock Origin Lite, SponsorBlock, Dark Reader, Keepa, ecc.) con attivazione/rimozione live.
+- **Importatore Multi-Browser**: importa selettivamente preferiti, cronologia, schede aperte (lazy) ed estensioni da Brave, Chrome, Edge, Opera, Vivaldi e Firefox.
+- **Zero-Lag Gaming & Risparmio RAM**: sospensione reale delle schede inattive (`TrySuspend` / `Resume`) escludendo audio in background e permessi attivi, pausa automatica delle animazioni su perdita di focus/minimizzazione, pre-warming `ICoreWebView2Environment` e rilevamento proxy per avvii e ricerche istantanee.
+- **Aggiornamenti automatici in-app**: controllo silenzioso sulle GitHub Releases e aggiornamento in 1 clic senza perdere schede, preferiti, cronologia o sessioni.
+- **Multilingua**: rilevamento automatico della lingua di sistema (`Italiano`, `English`, `Русский`) con cambio istantaneo senza riavvio.
 
-Estensioni Win32 opzionali non ancora collegate nell'host Rust:
-- Icona nella tray di Windows e avvio automatico.
-- Nota protetta cifrata con Windows DPAPI (`ARKION-note.dat`).
-- Gestore download nativo (`Ctrl+J`).
-- Mini-player YouTube floating dedicato.
+---
 
-## Come compilare su Windows (richiede Rust + MSVC Build Tools)
+## Download e Installazione (Windows 10/11)
 
-Al momento su questo PC risultano installati **WebView2 Runtime**, **.NET** e **Python**, ma **non** `rustup`/`cargo` né i **Visual Studio C++ Build Tools**.
+1. Scarica l'ultimo pacchetto **`KASE-x.y.z.zip`** dalla pagina [**Releases**](https://github.com/svogliatq/kase/releases/latest).
+2. Estrai lo `.zip` in una cartella a tua scelta (es. `C:\KASE` o `E:\KASE`).
+3. Avvia **`KASE.exe`**.
 
-Per compilare `arkion-it.exe`:
+> **Requisito:** Microsoft Edge WebView2 Runtime (già preinstallato su Windows 11; se assente, KASE propone automaticamente il link ufficiale Microsoft).  
+> Tutti i dati utente (profili, schede, preferiti, estensioni) vengono salvati in `%LOCALAPPDATA%\KASE.Web\`, separati dall'eseguibile.
+
+---
+
+## Compilazione da sorgente
+
+Requisiti: **Rust** (toolchain MSVC x64) + **Visual Studio Build Tools** (Windows SDK).
 
 ```powershell
-# 1. Installa Rust (rustup) e Visual Studio Build Tools (Desktop C++)
-winget install Rustlang.Rustup
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
-
-# 2. Compila in modalità release (ottimizzata con LTO)
-cd C:\Users\andre\.gemini\antigravity\scratch\arkion-it-rust
 cargo build --release
 ```
 
-L'eseguibile verrà creato in `target\release\arkion-it.exe` (tieni la cartella `ui\` accanto all'eseguibile).
+L'eseguibile viene generato in `target\release\kase.exe` (da affiancare alla cartella `ui/`).
+
+---
+
+## Roadmap
+
+Consulta [ROADMAP.md](ROADMAP.md) per il piano completo verso la `1.0.0` e [REGRESSION_CHECK.md](REGRESSION_CHECK.md) per la checklist pre-release.
