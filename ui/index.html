@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>KASE</title>
 <script src="boot.js"></script>
-<link rel="stylesheet" href="style.css?rev=0402k">
-<script src="scene.js?rev=0402k" defer></script><script src="i18n.js?rev=0402k" defer></script><script src="ui.js?rev=0402k" defer></script>
+<link rel="stylesheet" href="style.css?rev=0500">
+<script src="scene.js?rev=0500" defer></script><script src="i18n.js?rev=0500" defer></script><script src="ui.js?rev=0500" defer></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true"><div><img src="mark.svg" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
@@ -16,7 +16,7 @@
  <button id="logo" title="KASE · Home"><img src="mark.svg" alt="KASE"></button>
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
- <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.4.2">0.4.2</button>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.5.0">0.5.0</button>
  <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive (stile Brave)"></button>
  <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+Shift+P)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
@@ -64,8 +64,8 @@
    <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
-    <h3><img src="word.svg" alt="KASE"> <span>0.4.2</span></h3>
-    <p>Ottimizzazione Zero-Lag Gaming: sospensione reale tab, pausa su perdita focus e flag anti-rumore</p>
+    <h3><img src="word.svg" alt="KASE"> <span>0.5.0</span></h3>
+    <p>Nuovo logo #2E nativo, immagine Nuova Scheda B&amp;N anti-banding, Avvio con Windows, Browser Predefinito e link esterni</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
@@ -83,10 +83,10 @@
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
-    <h4>Zero-Lag Gaming in background (0.4.1)</h4>
-    <p>Le schede inattive vengono congelate con WebView2 TrySuspend (escludendo audio attivo e permessi microfono/camera) per azzerare timer JS e CPU/GPU; la Nuova Scheda mette in pausa le animazioni appena perdi il focus (anche con giochi in finestra senza bordi) e i flag anti-rumore eliminano il traffico di telemetria in background.</p>
-    <h4>Motore overlay nativo (0.4.0)</h4>
-    <p>Pillola permessi, Toast e suggerimenti barra indirizzi appaiono sopra qualsiasi sito o video senza mai nascondere la scheda attiva, con copia link rapido Ctrl+Shift+C e ripristino sessione su Nuova Scheda.</p>
+    <h4>Logo #2E, Sfondo Custom B&amp;N, Avvio con Windows &amp; Browser Predefinito (0.5.0)</h4>
+    <p>Immagine personalizzata nella Nuova Scheda in B&amp;N cinematografico con sfumatura single-pass anti-banding; nuova icona K (#2E) nativa a 7 risoluzioni (16–256px) con AppUserModelID e VERSIONINFO; avvio automatico con Windows (HKCU), registrazione Browser Predefinito senza privilegi admin e single-instance per aprire link da Discord/Telegram in una nuova scheda; rimossi tutti i backdrop-filter, zero flicker su 30+ schede e blindati TrySuspend, overlay Z-order e salvataggio sessione.</p>
+    <h4>Immagine Nuova Scheda B&amp;N &amp; Zero-Lag Gaming (0.4.1–0.4.3)</h4>
+    <p>Caricamento immagine custom locale convertita in WebP B&amp;N, pre-warming WebView2 asincrono, rimozione timeout WPAD e motore overlay nativo per permessi, Toast e suggerimenti URL live.</p>
     <div class="releaseBtns">
       <button id="openImporter" type="button" class="action primary" data-i="download">Importa da altri browser</button>
       <button id="manageApp" type="button" class="action" data-i="tune">Gestisci installazione</button>

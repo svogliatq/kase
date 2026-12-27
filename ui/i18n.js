@@ -412,7 +412,13 @@ const english={
  "Языки": "Languages",
  "Язык": "Language",
  "Интерфейс на двух языках": "Two interface languages",
- "В настройках можно выбрать русский или английский без перезапуска браузера.": "Switch between English and Russian in Customize without restarting the browser."
+ "В настройках можно выбрать русский или английский без перезапуска браузера.": "Switch between English and Russian in Customize without restarting the browser.",
+ "Изображение новой вкладки": "New Tab image",
+ "Выбрать изображение…": "Choose image…",
+ "Сбросить по умолчанию": "Reset to default",
+ "Изображение новой вкладки обновлено": "New Tab image updated",
+ "Восстановлено стандартное изображение": "Default image restored",
+ "Не удалось обработать изображение": "Could not process image"
 };
 const italiano={
  "Камера и микрофон": "Fotocamera e microfono",
@@ -884,5 +890,11 @@ const italiano={
  "В разделе «Ввод» выбери устройство записи. Это общий выбор Windows. Вкладку с голосовым чатом затем обнови.": "Seleziona il dispositivo di input in Audio, poi ricarica la scheda con la chat vocale.",
  "Неактивные вкладки могут приостанавливаться. Звук, мини-плеер и выданный доступ к устройствам исключаются.": "Le schede inattive possono essere sospese. Audio, mini-player e permessi attivi sono esclusi.",
  "Обновление вручную. Полностью выйди из браузера через трей перед установкой.": "Aggiornamento manuale. Esci completamente dal browser dall'area di notifica prima di installare.",
- "Ничего не найдено": "Nessun risultato"
+ "Ничего не найдено": "Nessun risultato",
+ "Изображение новой вкладки": "Immagine Nuova Scheda",
+ "Выбрать изображение…": "Scegli immagine…",
+ "Сбросить по умолчанию": "Ripristina predefinita",
+ "Изображение новой вкладки обновлено": "Immagine Nuova Scheda aggiornata",
+ "Восстановлено стандартное изображение": "Immagine predefinita ripristinata",
+ "Не удалось обработать изображение": "Impossibile elaborare l'immagine"
 };

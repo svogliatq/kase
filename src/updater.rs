@@ -255,12 +255,18 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
         return Err("Download dell'aggiornamento non riuscito.".to_string());
     }
 
-    // Verifica header binario reale (PK per .zip, MZ per .exe) per non sovrascrivere mai con HTML/JSON.
-    let head = fs::read(&pkg_path).map_err(|e| e.to_string())?;
+    // Verifica header binario reale (solo primi 4 byte: PK per .zip, MZ per .exe) senza caricare tutto in RAM.
+    let mut magic = [0u8; 4];
+    let n = {
+        use std::io::Read;
+        fs::File::open(&pkg_path)
+            .and_then(|mut f| f.read(&mut magic))
+            .map_err(|e| e.to_string())?
+    };
     let valid_magic = if is_zip {
-        head.len() >= 4 && &head[0..2] == b"PK"
+        n >= 4 && &magic[0..2] == b"PK"
     } else {
-        head.len() >= 2 && &head[0..2] == b"MZ"
+        n >= 2 && &magic[0..2] == b"MZ"
     };
     if !valid_magic {
         let _ = fs::remove_file(&pkg_path);
@@ -282,20 +288,22 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
     let script = if is_zip {
         format!(
             "$pidToWait = {pid}\n\
-             while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 250 }}\n\
+             $waited = 0\n\
+             while ((Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) -and $waited -lt 120) {{ Start-Sleep -Milliseconds 250; $waited++ }}\n\
              $extract = '{stage_s}\\extracted'\n\
              Expand-Archive -LiteralPath '{pkg_s}' -DestinationPath $extract -Force\n\
              $newExe = Get-ChildItem -Path $extract -Recurse -Filter 'KASE.exe' | Select-Object -First 1\n\
-             if ($newExe) {{ Copy-Item -LiteralPath $newExe.FullName -Destination '{exe_s}' -Force }}\n\
+             if ($newExe) {{ for ($i=0; $i -lt 5; $i++) {{ try {{ Copy-Item -LiteralPath $newExe.FullName -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }} }}\n\
              $newUi = Get-ChildItem -Path $extract -Recurse -Directory -Filter 'ui' | Select-Object -First 1\n\
-             if ($newUi) {{ Copy-Item -Path ($newUi.FullName + '\\*') -Destination '{dir_s}\\ui\\' -Recurse -Force }}\n\
+             if ($newUi) {{ New-Item -ItemType Directory -Path '{dir_s}\\ui' -Force | Out-Null; Copy-Item -Path ($newUi.FullName + '\\*') -Destination '{dir_s}\\ui\\' -Recurse -Force }}\n\
              Start-Process -FilePath '{exe_s}' -WorkingDirectory '{dir_s}'\n"
         )
     } else {
         format!(
             "$pidToWait = {pid}\n\
-             while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 250 }}\n\
-             Copy-Item -LiteralPath '{pkg_s}' -Destination '{exe_s}' -Force\n\
+             $waited = 0\n\
+             while ((Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) -and $waited -lt 120) {{ Start-Sleep -Milliseconds 250; $waited++ }}\n\
+             for ($i=0; $i -lt 5; $i++) {{ try {{ Copy-Item -LiteralPath '{pkg_s}' -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }}\n\
              Start-Process -FilePath '{exe_s}' -WorkingDirectory '{dir_s}'\n"
         )
     };

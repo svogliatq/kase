@@ -16,7 +16,7 @@ body{display:flex;align-items:center;justify-content:center;padding:14px}
 body.suggestMode{align-items:flex-start;justify-content:stretch}
 .pill{
  display:inline-flex;align-items:center;gap:10px;
- max-width:calc(100vw - 28px);
+ max-width:1040px;
  min-height:40px;padding:7px 12px;
  border-radius:14px;
  background:#111113;
@@ -120,6 +120,7 @@ button.danger:hover:enabled{background:#311b21}
 
  let mode=0; // 0=idle, 1=toast, 2=perm, 3=suggest
  let activeSeq=0;
+ let suggestSeq=0;
  let toastTimer=0;
  let hideTimer=0;
  let unlockTimer=0;
@@ -160,9 +161,8 @@ button.danger:hover:enabled{background:#311b21}
   rafSizeId=requestAnimationFrame(()=>{
    rafSizeId=0;
    if(mode===0)return;
-   const r=el.getBoundingClientRect();
-   const w=Math.ceil(r.width)+28;
-   const h=Math.ceil(Math.min(el.scrollHeight,460))+28;
+   const w=Math.ceil(Math.max(el.offsetWidth,el.scrollWidth))+28;
+   const h=Math.ceil(Math.min(Math.max(el.offsetHeight,el.scrollHeight),460))+28;
    if(w>40&&h>30)post({cmd:'overlay-resize',w,h});
   });
  }
@@ -271,6 +271,7 @@ button.danger:hover:enabled{background:#311b21}
   toastPill.classList.remove('show');toastPill.hidden=true;
   const wasSuggest=mode===3;
   mode=3;
+  suggestSeq=Number(msg.seq)||0;
   document.body.classList.add('suggestMode');
   suggestBox.replaceChildren();
   if(msg.title){
@@ -288,13 +289,13 @@ button.danger:hover:enabled{background:#311b21}
    const sp=document.createElement('span');sp.textContent=String(it.title||'');
    const sm=document.createElement('small');sm.textContent=String(it.sub||'');
    btn.append(makeIcon(it.type||'search'),sp,sm);
-   btn.onmousedown=e=>{e.preventDefault();post({cmd:'overlay-suggest-action',index:i,action:'open'})};
+   btn.onmousedown=e=>{e.preventDefault();post({cmd:'overlay-suggest-action',index:i,seq:suggestSeq,action:'open'})};
    row.append(btn);
    if(it.canDelete){
     const del=document.createElement('button');
     del.type='button';del.className='sDel';del.tabIndex=-1;
     del.append(makeIcon('x'));
-    del.onmousedown=e=>{e.preventDefault();e.stopPropagation();post({cmd:'overlay-suggest-action',index:i,action:'forget'})};
+    del.onmousedown=e=>{e.preventDefault();e.stopPropagation();post({cmd:'overlay-suggest-action',index:i,seq:suggestSeq,action:'forget'})};
     row.append(del);
    }
    suggestBox.append(row);
@@ -338,6 +339,10 @@ button.danger:hover:enabled{background:#311b21}
     :(idx<0||idx>=focusable.length-1?0:idx+1);
    focusable[next].focus({preventScroll:true});
   }
+ },true);
+
+ document.addEventListener('mousedown',e=>{
+  if(mode===3&&e.target!==suggestBox)e.preventDefault();
  },true);
 
  document.addEventListener('pointerdown',e=>{

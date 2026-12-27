@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2021"
-description = "KASE 0.4.2 — browser leggero zero-lag con overlay nativo ed estensioni MV3 (Rust + WebView2)"
+description = "KASE 0.5.0 — browser leggero zero-lag con overlay nativo, immagine Nuova Scheda B&N, logo #2E ed estensioni MV3 (Rust + WebView2)"
 
 [dependencies]
 http = "1"

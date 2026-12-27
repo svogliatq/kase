@@ -414,6 +414,12 @@ pub fn import_selected_extensions(
         }
         let dst = kase_ext_dir.join(&ext.id);
         let _ = fs::remove_dir_all(&dst);
+        if let Some(disabled) = kase_ext_dir
+            .parent()
+            .map(|r| r.join("ExtensionsDisabled").join(&ext.id))
+        {
+            let _ = fs::remove_dir_all(&disabled);
+        }
         if copy_dir_recursive(&ext.path, &dst).is_ok() {
             imported.push((ext.name, dst));
         }
