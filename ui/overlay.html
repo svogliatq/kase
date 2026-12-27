@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'">
+<title>KASE Overlay</title>
+<style>
+:root{--accent:#f6f7fb;--accent-hover:#ffffff;--accent-fg:#0b0b0e}
+:root[data-tone=ice]{--accent:#b4dcff;--accent-hover:#cde8ff;--accent-fg:#081018}
+:root[data-tone=iris]{--accent:#dcbeff;--accent-hover:#e8d3ff;--accent-fg:#120a1c}
+:root[data-tone=rose]{--accent:#ffbacd;--accent-hover:#ffd0dd;--accent-fg:#1a090e}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;background:transparent;overflow:hidden;user-select:none;font:13px 'Segoe UI Variable','Segoe UI',Arial,sans-serif;color:#f4f4f7}
+body{display:flex;align-items:center;justify-content:center;padding:14px}
+body.suggestMode{align-items:flex-start;justify-content:stretch}
+.pill{
+ display:inline-flex;align-items:center;gap:10px;
+ max-width:calc(100vw - 28px);
+ min-height:40px;padding:7px 12px;
+ border-radius:14px;
+ background:#111113;
+ border:1px solid rgba(255,255,255,.12);
+ box-shadow:0 8px 20px rgba(0,0,0,.42);
+ opacity:0;
+ transform:translateY(8px) scale(.98);
+ transition:transform 170ms cubic-bezier(.22,1,.36,1),opacity 170ms cubic-bezier(.22,1,.36,1);
+ will-change:transform,opacity;
+}
+.pill.show{opacity:1;transform:translateY(0) scale(1)}
+.pill[hidden],.suggestBox[hidden]{display:none}
+.icon{width:16px;height:16px;flex:none;color:var(--accent);display:block}
+.toastText{font-size:13px;font-weight:500;color:#f4f4f7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:420px;padding:0 4px}
+.meta{display:flex;align-items:center;gap:8px;min-width:0}
+.origin{font-weight:600;color:#ffffff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px}
+.label{color:#b4b4c0;white-space:nowrap;flex:none}
+.actions{display:flex;align-items:center;gap:6px;flex:none;margin-left:2px}
+button{
+ font:600 12px/1 'Segoe UI Variable','Segoe UI',Arial,sans-serif;
+ height:30px;padding:0 11px;border-radius:9px;
+ border:1px solid rgba(255,255,255,.12);
+ background:#1c1c21;color:#f4f4f7;
+ cursor:pointer;white-space:nowrap;
+ transition:background 140ms ease,opacity 140ms ease,transform 160ms cubic-bezier(.22,1,.36,1);
+}
+button:hover:enabled{background:#27272e}
+button:active:enabled{transform:scale(.97)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:disabled{opacity:.42;cursor:default}
+button.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+button.primary:hover:enabled{background:var(--accent-hover)}
+button.danger{background:#24161a;border-color:rgba(255,95,115,.26);color:#ff9aa8}
+button.danger:hover:enabled{background:#311b21}
+
+.suggestBox{
+ width:100%;
+ padding:6px;
+ border-radius:14px;
+ background:#111113;
+ border:1px solid rgba(255,255,255,.12);
+ box-shadow:0 8px 20px rgba(0,0,0,.42);
+ max-height:calc(100vh - 28px);
+ overflow-y:auto;
+ scrollbar-width:thin;
+ scrollbar-color:#3a3a42 transparent;
+ opacity:0;
+ transform:translateY(-4px);
+ transition:transform 160ms cubic-bezier(.22,1,.36,1),opacity 160ms cubic-bezier(.22,1,.36,1);
+ will-change:transform,opacity;
+}
+.suggestBox.show{opacity:1;transform:translateY(0)}
+.sTitle{padding:6px 10px 4px;font-size:11px;font-weight:600;color:#8f8f9b;letter-spacing:.03em}
+.sRow{display:flex;align-items:center;gap:4px;border-radius:9px}
+.sRow.picked,.sRow:hover{background:#ffffff0f}
+.sRow.picked .sMain svg{color:var(--accent)}
+.sMain{
+ flex:1;min-width:0;height:36px;padding:0 10px;
+ display:flex;align-items:center;gap:10px;
+ background:transparent;border:0;border-radius:9px;
+ font:400 13px 'Segoe UI Variable','Segoe UI',Arial,sans-serif;
+ color:#f4f4f7;text-align:left;cursor:pointer;
+}
+.sMain:hover:enabled{background:transparent}
+.sMain svg{width:15px;height:15px;flex:none;color:#a6a7b3}
+.sMain span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sMain small{color:#8f8f9b;font-size:12px;max-width:36%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
+.sDel{
+ width:28px;height:28px;padding:0;margin-right:4px;
+ display:flex;align-items:center;justify-content:center;
+ background:transparent;border:0;border-radius:8px;color:#8f8f9b;
+}
+.sDel:hover:enabled{background:#ffffff14;color:#ffffff}
+.sDel svg{width:13px;height:13px}
+</style>
+</head>
+<body>
+<div id="permPill" class="pill" role="alertdialog" aria-live="assertive" hidden>
+ <svg id="permIcon" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+ <div class="meta">
+  <span id="permOrigin" class="origin"></span>
+  <span id="permLabel" class="label"></span>
+ </div>
+ <div id="permActions" class="actions"></div>
+</div>
+<div id="toastPill" class="pill" role="status" aria-live="polite" hidden>
+ <span id="toastText" class="toastText"></span>
+</div>
+<div id="suggestBox" class="suggestBox" role="listbox" hidden></div>
+<script>
+'use strict';
+(()=>{
+ const permPill=document.getElementById('permPill');
+ const permIcon=document.getElementById('permIcon');
+ const permOrigin=document.getElementById('permOrigin');
+ const permLabel=document.getElementById('permLabel');
+ const permActions=document.getElementById('permActions');
+ const toastPill=document.getElementById('toastPill');
+ const toastText=document.getElementById('toastText');
+ const suggestBox=document.getElementById('suggestBox');
+
+ let mode=0; // 0=idle, 1=toast, 2=perm, 3=suggest
+ let activeSeq=0;
+ let toastTimer=0;
+ let hideTimer=0;
+ let unlockTimer=0;
+ let rafSizeId=0;
+ let rafShowId=0;
+
+ const svgPaths={
+  recent:'M12 8v4l3 2M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4',
+  layers:'M12 3l9 4.5-9 4.5-9-4.5L12 3Zm-9 9 9 4.5 9-4.5M3 16.5 12 21l9-4.5',
+  globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM3.5 12h17M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18',
+  search:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm9 16-4.3-4.3',
+  x:'M6 6l12 12M18 6 6 18'
+ };
+ function makeIcon(name){
+  const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  s.setAttribute('viewBox','0 0 24 24');s.setAttribute('fill','none');
+  s.setAttribute('stroke','currentColor');s.setAttribute('stroke-width','1.8');
+  s.setAttribute('stroke-linecap','round');s.setAttribute('stroke-linejoin','round');
+  const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+  p.setAttribute('d',svgPaths[name]||svgPaths.search);
+  s.append(p);return s;
+ }
+
+ function post(obj){
+  try{window.ipc?.postMessage(JSON.stringify(obj))}catch{}
+ }
+
+ function clearAsync(){
+  clearTimeout(toastTimer);toastTimer=0;
+  clearTimeout(hideTimer);hideTimer=0;
+  clearTimeout(unlockTimer);unlockTimer=0;
+  cancelAnimationFrame(rafSizeId);rafSizeId=0;
+  cancelAnimationFrame(rafShowId);rafShowId=0;
+ }
+
+ function reportSize(el){
+  cancelAnimationFrame(rafSizeId);
+  rafSizeId=requestAnimationFrame(()=>{
+   rafSizeId=0;
+   if(mode===0)return;
+   const r=el.getBoundingClientRect();
+   const w=Math.ceil(r.width)+28;
+   const h=Math.ceil(Math.min(el.scrollHeight,460))+28;
+   if(w>40&&h>30)post({cmd:'overlay-resize',w,h});
+  });
+ }
+
+ function setIcon(kind){
+  if(kind===2){
+   permIcon.innerHTML='<rect x="3" y="6.5" width="13" height="11" rx="2"/><path d="M16 10l5-2.5v9L16 14"/>';
+  }else{
+   permIcon.innerHTML='<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>';
+  }
+ }
+
+ function answerPerm(allow,keep){
+  if(mode!==2||!activeSeq)return;
+  const seq=activeSeq;
+  activeSeq=0;
+  mode=0;
+  clearAsync();
+  permPill.classList.remove('show');
+  permPill.hidden=true;
+  post({cmd:'overlay-perm-answer',seq,allow:!!allow,keep:!!keep});
+ }
+
+ function showPerm(msg){
+  clearAsync();
+  document.body.classList.remove('suggestMode');
+  toastPill.classList.remove('show');toastPill.hidden=true;
+  suggestBox.classList.remove('show');suggestBox.hidden=true;
+
+  mode=2;
+  activeSeq=Number(msg.seq)||0;
+  setIcon(Number(msg.kind)||1);
+  permOrigin.textContent=String(msg.origin||'');
+  permOrigin.title=permOrigin.textContent;
+  permLabel.textContent=String(msg.label||'');
+  permActions.replaceChildren();
+
+  const priv=!!msg.private;
+  const allowButtons=[];
+  let blockBtn=null;
+  const makeBtn=(txt,allow,keep,cls)=>{
+   const b=document.createElement('button');
+   b.type='button';b.textContent=txt;
+   if(cls)b.className=cls;
+   if(allow){b.disabled=true;allowButtons.push(b)}else{blockBtn=b}
+   b.onclick=e=>{if(e.isTrusted)answerPerm(allow,keep)};
+   permActions.append(b);
+  };
+  makeBtn(String(msg.once||'Una volta'),true,false,'primary');
+  if(!priv)makeBtn(String(msg.allow||'Consenti sempre'),true,true,'');
+  makeBtn(String(msg.block||'Blocca'),false,!priv,'danger');
+
+  unlockTimer=setTimeout(()=>{
+   unlockTimer=0;
+   if(mode!==2)return;
+   for(const b of allowButtons)b.disabled=false;
+  },450);
+
+  permPill.hidden=false;
+  permPill.classList.remove('show');
+  reportSize(permPill);
+  rafShowId=requestAnimationFrame(()=>{
+   rafShowId=0;
+   if(mode!==2)return;
+   permPill.classList.add('show');
+   blockBtn?.focus({preventScroll:true});
+  });
+ }
+
+ function showToast(msg){
+  if(mode===2||mode===3)return;
+  clearAsync();
+  document.body.classList.remove('suggestMode');
+  suggestBox.classList.remove('show');suggestBox.hidden=true;
+  mode=1;
+  toastText.textContent=String(msg.text||'');
+  toastPill.hidden=false;
+  toastPill.classList.remove('show');
+  reportSize(toastPill);
+  rafShowId=requestAnimationFrame(()=>{
+   rafShowId=0;
+   if(mode===1)toastPill.classList.add('show');
+  });
+  toastTimer=setTimeout(()=>{
+   toastTimer=0;
+   if(mode!==1)return;
+   toastPill.classList.remove('show');
+   hideTimer=setTimeout(()=>{
+    hideTimer=0;
+    if(mode!==1)return;
+    mode=0;toastPill.hidden=true;
+    post({cmd:'overlay-toast-done'});
+   },180);
+  },2200);
+ }
+
+ function markSuggestPick(pick){
+  const rows=suggestBox.querySelectorAll('.sRow');
+  rows.forEach((r,i)=>r.classList.toggle('picked',i===pick));
+  if(pick>=0&&rows[pick])rows[pick].scrollIntoView({block:'nearest'});
+ }
+
+ function showSuggest(msg){
+  if(mode===2)return;
+  clearAsync();
+  toastPill.classList.remove('show');toastPill.hidden=true;
+  const wasSuggest=mode===3;
+  mode=3;
+  document.body.classList.add('suggestMode');
+  suggestBox.replaceChildren();
+  if(msg.title){
+   const hd=document.createElement('div');
+   hd.className='sTitle';hd.textContent=String(msg.title);
+   suggestBox.append(hd);
+  }
+  const items=Array.isArray(msg.items)?msg.items:[];
+  const pick=Number(msg.pick);
+  items.forEach((it,i)=>{
+   const row=document.createElement('div');
+   row.className='sRow'+(i===pick?' picked':'');
+   const btn=document.createElement('button');
+   btn.type='button';btn.className='sMain';btn.tabIndex=-1;
+   const sp=document.createElement('span');sp.textContent=String(it.title||'');
+   const sm=document.createElement('small');sm.textContent=String(it.sub||'');
+   btn.append(makeIcon(it.type||'search'),sp,sm);
+   btn.onmousedown=e=>{e.preventDefault();post({cmd:'overlay-suggest-action',index:i,action:'open'})};
+   row.append(btn);
+   if(it.canDelete){
+    const del=document.createElement('button');
+    del.type='button';del.className='sDel';del.tabIndex=-1;
+    del.append(makeIcon('x'));
+    del.onmousedown=e=>{e.preventDefault();e.stopPropagation();post({cmd:'overlay-suggest-action',index:i,action:'forget'})};
+    row.append(del);
+   }
+   suggestBox.append(row);
+  });
+  suggestBox.hidden=false;
+  if(!wasSuggest){
+   suggestBox.classList.remove('show');
+   rafShowId=requestAnimationFrame(()=>{
+    rafShowId=0;
+    if(mode===3)suggestBox.classList.add('show');
+   });
+  }else{
+   suggestBox.classList.add('show');
+  }
+  reportSize(suggestBox);
+ }
+
+ function hideAll(){
+  clearAsync();
+  mode=0;activeSeq=0;
+  document.body.classList.remove('suggestMode');
+  permPill.classList.remove('show');permPill.hidden=true;
+  toastPill.classList.remove('show');toastPill.hidden=true;
+  suggestBox.classList.remove('show');suggestBox.hidden=true;
+ }
+
+ document.addEventListener('keydown',e=>{
+  if(mode!==2)return;
+  if(e.key==='Escape'){
+   e.preventDefault();
+   answerPerm(false,false);
+   return;
+  }
+  if(e.key==='Tab'){
+   const focusable=[...permActions.querySelectorAll('button:not(:disabled)')];
+   if(!focusable.length)return;
+   e.preventDefault();
+   const idx=focusable.indexOf(document.activeElement);
+   const next=e.shiftKey
+    ?(idx<=0?focusable.length-1:idx-1)
+    :(idx<0||idx>=focusable.length-1?0:idx+1);
+   focusable[next].focus({preventScroll:true});
+  }
+ },true);
+
+ document.addEventListener('pointerdown',e=>{
+  if(mode===2&&!permPill.contains(e.target)){
+   answerPerm(false,false);
+  }
+ });
+
+ window.addEventListener('kase-overlay',e=>{
+  const msg=e.detail;
+  if(!msg||typeof msg!=='object')return;
+  if(msg.op==='tone'){
+   const t=String(msg.tone||'moon');
+   if(['moon','ice','iris','rose'].includes(t))document.documentElement.dataset.tone=t;
+  }else if(msg.op==='perm')showPerm(msg);
+  else if(msg.op==='toast')showToast(msg);
+  else if(msg.op==='suggest')showSuggest(msg);
+  else if(msg.op==='suggest-pick')markSuggestPick(Number(msg.pick));
+  else if(msg.op==='hide')hideAll();
+ });
+
+ post({cmd:'overlay-ready'});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Outer dark armor border so shield pops cleanly on light & dark taskbars -->
+  <polygon points="64,3 116,20 122,42 106,96 64,125 22,96 6,42 12,20" fill="#09090C"/>
+  <!-- Sharp white metallic outer shield frame -->
+  <polygon points="64,9 110,24 115,43 101,92 64,118 27,92 13,43 18,24" fill="#FFFFFF"/>
+  <!-- Inner deep obsidian armored shield -->
+  <polygon points="64,17 102,30 107,45 94,88 64,109 34,88 21,45 26,30" fill="#0A0A0E"/>
+  <!-- Subtle angular faceted bevel highlights (Brave-style geometric depth) -->
+  <polygon points="64,17 102,30 92,38 64,26 36,38 26,30" fill="#23232B"/>
+  <polygon points="21,45 26,30 36,38 32,48 41,83 34,88" fill="#16161C"/>
+  <polygon points="107,45 102,30 92,38 96,48 87,83 94,88" fill="#16161C"/>
+  <!-- Aggressive razor-cut white K (perfectly centered with crisp margins) -->
+  <!-- Left vertical pillar -->
+  <polygon points="41,38 56,34 56,92 41,84" fill="#FFFFFF"/>
+  <!-- Upper sharp blade -->
+  <polygon points="56,64 81,34 95,41 67,70" fill="#FFFFFF"/>
+  <!-- Lower sharp blade -->
+  <polygon points="61,60 74,55 93,82 79,91" fill="#FFFFFF"/>
+</svg>

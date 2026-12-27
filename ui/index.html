@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>KASE</title>
+<script src="boot.js"></script>
+<link rel="stylesheet" href="style.css?rev=0402k">
+<script src="scene.js?rev=0402k" defer></script><script src="i18n.js?rev=0402k" defer></script><script src="ui.js?rev=0402k" defer></script>
+</head>
+<body>
+<div id="intro" aria-hidden="true"><div><img src="mark.svg" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
+<header>
+ <div id="titlebar">
+ <button id="logo" title="KASE · Home"><img src="mark.svg" alt="KASE"></button>
+ <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
+ <div id="drag"></div>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.4.2">0.4.2</button>
+ <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive (stile Brave)"></button>
+ <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+Shift+P)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
+ <div class="sep"></div>
+ <div id="win"><button id="min" data-i="minus" title="Riduci a icona"></button><button id="max" data-i="square" title="Ingrandisci"></button><button id="exit" data-i="x" title="Chiudi finestra"></button></div>
+ </div>
+ <nav>
+ <button id="back" data-i="back" title="Indietro (Alt+←)"></button><button id="next" data-i="next" title="Avanti (Alt+→)"></button><button id="reload" data-i="reload" title="Ricarica (Ctrl+R)"></button><button id="home" data-i="home" title="Home"></button>
+ <form id="urlForm"><span id="status" data-i="globe"></span><input id="address" aria-label="Barra degli indirizzi" placeholder="Cerca o inserisci un indirizzo" autocomplete="off" spellcheck="false" maxlength="8000"><button type="button" id="scale" title="Zoom" hidden></button><button type="button" id="star" data-i="star" title="Aggiungi ai preferiti (Ctrl+D)"></button></form>
+ <button id="netHelp" title="Verifica la connessione a YouTube" data-i="tune" hidden></button><button id="privacy" data-i="shield" title="Privacy"></button>
+ <div class="sep"></div><button id="extensionsBtn" data-i="puzzle" title="Estensioni" aria-label="Estensioni"></button><button id="downloads" data-i="download" title="Download (Ctrl+J)" aria-label="Download"></button><button id="favorites" data-i="bookmark" title="Preferiti (Ctrl+Shift+O)"></button><button id="recents" data-i="recent" title="Cronologia (Ctrl+H)"></button><button id="settings" data-i="menu" title="Menu"></button>
+ </nav>
+</header>
+<div id="suggest" role="listbox" aria-label="Suggerimenti" class="float" hidden></div>
+<main>
+ <div id="visual"><div id="portrait"><img decoding="async" fetchpriority="high" id="art" src="luna.webp" draggable="false" alt="Ragazza bionda su uno sfondo stellato"><canvas id="actor" aria-hidden="true" hidden></canvas>
+ <svg id="locks" aria-hidden="true" viewBox="0 0 1254 1254" fill="white">
+  <path d="M1253 673 Q1291 690 1337 688 Q1290 693 1253 674 M1253 682 Q1281 695 1324 699 Q1281 698 1253 684
+  M1253 709 Q1280 730 1316 741 Q1280 732 1253 710 M1253 716 C1287 744 1337 778 1377 791 Q1310 792 1253 750
+  M1253 798 Q1312 855 1359 867 Q1318 865 1253 820 M1253 826 Q1279 848 1293 866 Q1278 849 1253 833
+  M1253 873 Q1295 922 1343 946 Q1286 922 1253 888 M1253 892 Q1290 930 1321 944 Q1283 928 1253 894
+  M1253 896 Q1298 949 1370 990 Q1314 982 1253 937 M1253 940 Q1300 972 1342 1001 Q1307 1003 1253 973
+  M1253 976 L1300 1006 L1253 980 M1253 1002 Q1278 1022 1301 1033 Q1277 1028 1253 1008
+  M1253 1029 Q1327 1124 1336 1224 Q1313 1163 1253 1100 M1253 1105 Q1309 1171 1322 1254 L1286 1254 Q1272 1215 1253 1184
+  M1253 1190 Q1271 1220 1280 1254 H1253Z"/>
+ </svg></div></div>
+ <div class="aura"></div><div id="meteors" aria-hidden="true" hidden></div><canvas id="sky" aria-hidden="true"></canvas>
+ <button id="hiddenMode" data-i="mask" title="Privacy" hidden>Modalità incognito</button>
+ <button id="clock" title="Calendario"><time></time><span id="date"></span></button>
+ <section id="center">
+ <h1><img src="word.svg" alt="KASE"></h1>
+ <div class="query">
+ <form id="searchForm"><button id="provider" type="button" title="Scegli motore di ricerca" aria-haspopup="true" aria-expanded="false"><span data-i="search"></span><span data-i="chev"></span></button>
+ <input id="search" aria-label="Ricerca" placeholder="Inserisci una ricerca o un sito web" maxlength="8000" autocomplete="off" spellcheck="false"><button id="submit" type="submit" data-i="go" title="Vai"></button></form>
+ <div id="engines" class="float" hidden></div>
+
+ </div>
+ <div id="quick"></div>
+ </section>
+ <footer><button id="motion" title="Metti in pausa l'animazione"></button><div class="controls"><button id="later" data-i="book" title="Leggi più tardi (Ctrl+Shift+B)"></button><button id="notes" data-i="note" title="Blocco note"></button><button id="custom" data-i="tune" title="Personalizza la pagina iniziale">Personalizza</button></div></footer>
+</main>
+<section id="updatesPage" aria-label="Aggiornamenti" tabindex="-1" hidden>
+ <div class="releaseWrap">
+  <div class="releaseTop"><h2>Aggiornamenti</h2><button id="leaveRelease" data-i="home">Torna alla home</button></div>
+  <div class="cover">
+   <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
+   <div class="headline">
+    <span class="installed" data-i="check">Installato</span>
+    <h3><img src="word.svg" alt="KASE"> <span>0.4.2</span></h3>
+    <p>Ottimizzazione Zero-Lag Gaming: sospensione reale tab, pausa su perdita focus e flag anti-rumore</p>
+    <button id="playBlink" data-i="play">Anteprima battito</button>
+   </div>
+  </div>
+  <div class="channel">
+    <div>
+      <h3>Aggiorna direttamente da KASE</h3>
+      <p id="updateStatus" role="status">Inserisci un repository GitHub (es. utente/kase) o un URL HTTPS di release e clicca «Controlla aggiornamenti».</p>
+      <div class="updateBar">
+        <input id="updateSource" type="text" placeholder="utente/repo oppure https://…/release.json" autocomplete="off" spellcheck="false" maxlength="300">
+        <button id="checkUpdate" type="button" class="action primary" data-i="reload">Controlla aggiornamenti</button>
+        <button id="installUpdate" type="button" class="action primary" data-i="download" hidden>Scarica e aggiorna</button>
+      </div>
+    </div>
+  </div>
+  <div class="changes">
+   <div>
+    <h3 data-i="spark">Novità</h3>
+    <h4>Zero-Lag Gaming in background (0.4.1)</h4>
+    <p>Le schede inattive vengono congelate con WebView2 TrySuspend (escludendo audio attivo e permessi microfono/camera) per azzerare timer JS e CPU/GPU; la Nuova Scheda mette in pausa le animazioni appena perdi il focus (anche con giochi in finestra senza bordi) e i flag anti-rumore eliminano il traffico di telemetria in background.</p>
+    <h4>Motore overlay nativo (0.4.0)</h4>
+    <p>Pillola permessi, Toast e suggerimenti barra indirizzi appaiono sopra qualsiasi sito o video senza mai nascondere la scheda attiva, con copia link rapido Ctrl+Shift+C e ripristino sessione su Nuova Scheda.</p>
+    <div class="releaseBtns">
+      <button id="openImporter" type="button" class="action primary" data-i="download">Importa da altri browser</button>
+      <button id="manageApp" type="button" class="action" data-i="tune">Gestisci installazione</button>
+    </div>
+   </div>
+   <div><h3 data-i="tune">Aspetto</h3>
+    <label class="line" for="showerToggle">Pioggia di meteore<input id="showerToggle" type="checkbox"></label>
+    <label class="line" for="showIntro">Mostra schermata iniziale<input id="showIntro" type="checkbox"></label>
+    <label class="line" for="autoBlink">Battito di ciglia nella home<input id="autoBlink" type="checkbox"></label>
+   </div>
+  </div>
+  <details class="previous"><summary>KASE 0.3.3 <span>Estensioni MV3, Audit Globale e Risparmio RAM</span></summary><p>Estensioni Chromium MV3 con gestione live, importazione selettiva, risparmio memoria WebView2 escludendo audio in background, OAuth/Cloudflare fix, ciclo focus HWND e controllo runtime Evergreen.</p></details>
+  <details class="previous"><summary>KASE 0.2.3 <span>Importatore, Favicon e Schede Adattive</span></summary><p>Google predefinito, lingua automatica, importazione da Brave/Chrome/Edge/Opera/Firefox con parser SNSS, favicon reali con cache su disco e barra schede adattiva stile Brave.</p></details>
+  <details class="previous"><summary>KASE 0.1.0 <span>Prima release Rust + WebView2</span></summary><p>Host nativo in Rust con scudo K, bordi Windows 11, scorciatoie globali, fullscreen video HTML5, IPC JSON, Solo HTTPS sincrono, SmartScreen attivo e animazioni a 120–144Hz.</p></details>
+  <details class="previous"><summary>Roadmap 0.4.x <span>In arrivo</span></summary><p>Mini-player YouTube floating (PiP), selettore personaggi Nuova Scheda, tray icon con avvio automatico e installer KASE-Setup.exe.</p></details>
+ </div>
+</section>
+<dialog id="panel" aria-labelledby="heading"><div class="top"><button id="return" data-i="back" title="Indietro" hidden></button><h2 id="heading"></h2><button id="dismiss" data-i="x" title="Chiudi"></button></div><div id="body"></div></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

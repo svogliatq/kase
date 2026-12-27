@@ -1,0 +1,8 @@
+/target/
+*.pdb
+*.tmp
+*.log
+*.zip
+KASE.exe.WebView2/
+.DS_Store
+Thumbs.db
