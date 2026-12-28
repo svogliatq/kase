@@ -5,7 +5,7 @@ Piano evolutivo di **KASE** (Rust + WebView2) dalla `0.5.1` alla `1.0.0`, manten
 ---
 
 ## v0.5.1 — Motore, RAM, Processi, Stabilità & 0% GPU (Completata)
-- **RAM sotto Chrome & meno processi**: rimozione di `--js-flags=--optimize-for-size` dal default, aggiunta di `--process-per-site` e `--renderer-process-limit=6`, disabilitazione telemetria/servizi inutili Edge/Chromium senza intaccare GPU, HTTP/3, DRM, OAuth o download.
+- **Gestione RAM ottimizzata & meno processi**: rimozione di `--js-flags=--optimize-for-size` dal default, aggiunta di `--process-per-site` e `--renderer-process-limit=6`, disabilitazione telemetria/servizi superflui del motore senza intaccare GPU, HTTP/3, DRM, OAuth o download.
 - **Gestione memoria WebView2**: `MemoryUsageLevel::Low` su `chrome`, `overlay` e schede inattive; `TrySuspend`/`Resume` deterministico su `overlay`; trim debounced (12 s) del working set su perdita focus/minimizzazione (protetto da audio/download attivi).
 - **Tab Discarding configurabile (`5 / 10 / 30 min / Mai`) + scaricamento manuale**: distruzione del controller WebView2 delle schede inattive (escludendo scheda attiva, fissate, audio e download) con indicatore discreto nella tab bar, ricaricamento istantaneo al clic e voce «Scarica dalla memoria» nel menu contestuale.
 - **Profilo release snello**: `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
@@ -24,8 +24,8 @@ Piano evolutivo di **KASE** (Rust + WebView2) dalla `0.5.1` alla `1.0.0`, manten
 - **Logo "K" pulito in barra schede** (`ui/mark.svg` allineato a `kase.ico` senza bordo grigio) + cursori nativi Windows.
 - **Importazione browser opt-in** (copia sicura SQLite/WAL/SHM/Bookmarks/Sessions a browser aperti) con rilevamento dinamico di tutti i browser Chromium presenti sul PC + tutti i profili Firefox (rimosso elenco fisso incoerente di 4 nomi).
 
-## v0.5.3 — Animazioni "Stile Apple", Polish UI & Updater 1-clic (Completata)
-- **Unificazione animazioni apertura/chiusura** usando solo `transform` + `opacity` (curve Apple `cubic-bezier(0.22, 1, 0.36, 1)` in apertura e `cubic-bezier(0.4, 0, 1, 1)` in chiusura; eliminati slittamenti e compressioni testo su Cronologia, Modifica sito, 3 puntini e pannelli).
+## v0.5.3 — Animazioni KASE Fluid, Polish UI & Updater 1-clic (Completata)
+- **Unificazione animazioni apertura/chiusura** usando solo `transform` + `opacity` (curve KASE Fluid `cubic-bezier(0.22, 1, 0.36, 1)` in apertura e `cubic-bezier(0.4, 0, 1, 1)` in chiusura; eliminati slittamenti e compressioni testo su Cronologia, Modifica sito, 3 puntini e pannelli).
 - **Direzioni coerenti per categoria**: tutti i pannelli laterali (Cronologia inclusa) da destra, popover 3 puntini da `top right`, modali centrate simmetriche sul centro, con fade sincronizzato di `#tabBackdrop` e macchina a stati anti-blocco su aperture/chiusure rapide.
 - **Fix definitivo salto sfondo Home al ripristino da minimizzato**: bounds congelati e `chrome` mantenuto pronto in minimizzazione (0% CPU/GPU preservato via `window-occluded`).
 - **Aggiornamento 1-clic**: repository predefinito `svogliatq/kase` (`releases/latest` + fallback automatico `releases.atom`) con sorgente manuale spostata nelle opzioni avanzate facoltative.

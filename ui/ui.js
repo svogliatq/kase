@@ -886,7 +886,7 @@ function syncPanel(){
 }
 new ResizeObserver(syncPanel).observe(modal);
 window.addEventListener('resize',syncPanel);
-// Unified Apple-style transform + opacity motion for all #panel categories:
+// Unified KASE Fluid transform + opacity motion for all #panel categories:
 // - .panel-drawer  (side panels + History): symmetric slide from right (20px)
 // - .panel-popover (3-dots menu): top-right scale(0.96) + translateY(-6px)
 // - .panel-modal   (centered dialogs like Edit Site): center scale(0.96) + translateY(8px)
@@ -1251,7 +1251,7 @@ function applyTabMode(){
  if(btn){
    btn.classList.toggle('active',tabMode==='shrink');
    btn.title=tabMode==='shrink'
-     ?t3('Stile schede: Adattive (stile Brave) · clicca per cambiare','Tab style: Adaptive (Brave style) · click to switch','Стиль вкладок: Адаптивные (как в Brave) · нажмите для смены')
+     ?t3('Stile schede: Adattive · clicca per cambiare','Tab style: Adaptive · click to switch','Стиль вкладок: Адаптивные · нажмите для смены')
      :t3('Stile schede: Scorrevoli · clicca per cambiare','Tab style: Scrollable · click to switch','Стиль вкладок: Прокрутка · нажмите для смены')
  }
  syncTabDensity()
@@ -1551,8 +1551,8 @@ function extensionsPanel(){
  const listBox=el('div','','list');listBox.id='extList';
  const rows=[
    el('p',t3(
-     'Gestisci le estensioni Chromium (MV3) importate in KASE. Ad-blocker e script sulle pagine (uBlock Origin Lite, SponsorBlock, Keepa, Dark Reader) lavorano automaticamente.',
-     'Manage Chromium (MV3) extensions imported into KASE. Ad-blockers and page scripts (uBlock Origin Lite, SponsorBlock, Keepa, Dark Reader) run automatically.',
+     'Gestisci le estensioni Chromium (MV3) importate in KASE. Ad-blocker e script sulle pagine lavorano automaticamente.',
+     'Manage Chromium (MV3) extensions imported into KASE. Ad-blockers and page scripts run automatically.',
      'Управляйте расширениями Chromium (MV3), импортированными в KASE. Блокировщики рекламы и скрипты работают автоматически.'
    )),
    button(t3('Importa estensioni da altri browser','Import extensions from other browsers','Импорт расширений из браузеров'),()=>importPanel(true),'action primary'),
@@ -1898,7 +1898,7 @@ function settings(section=0){
  const panels=[
   [defaults,importBtn,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],
   [heading('Поиск и часы'),group(engineRow,clockRows.children[2],timeRow,clockRows.children[0],clockRows.children[1]),shortcuts,cmd,reset(1)],
-  [preview,group(accent,zoomRow,customBgRow,fpsControl(),select(t3('Barra delle schede','Tab bar style','Панель вкладок'),{shrink:t3('Adattive (stile Brave)','Adaptive (Brave style)','Адаптивные (как в Brave)'),scroll:t3('Scorrevoli','Scrollable','Прокрутка')},tabMode,v=>{tabMode=v;save('tabMode',v);applyTabMode()})),reset(2)],
+  [preview,group(accent,zoomRow,customBgRow,fpsControl(),select(t3('Barra delle schede','Tab bar style','Панель вкладок'),{shrink:t3('Adattive','Adaptive','Адаптивные'),scroll:t3('Scorrevoli','Scrollable','Прокрутка')},tabMode,v=>{tabMode=v;save('tabMode',v);applyTabMode()})),reset(2)],
   [heading('Интерфейс'),group(effectsRow,speedRow),heading('Портрет и фон'),group(fpsControl(),hairRow,windRow,blinkRow,starsRow),reset(3)],
   [guard,note('Уровень защиты, HTTPS, блокировка трекеров, JavaScript и очистка истории.','Protection level, HTTPS, tracker blocking, JavaScript and history controls.')],
   [devices,item('tune',local('Выбрать микрофон в Windows','Choose microphone in Windows'),()=>send('sound-input')),note('В разделе «Ввод» выбери устройство записи. Это общий выбор Windows. Вкладку с голосовым чатом затем обнови.','Select the system input device in Sound, then reload your voice chat tab.')],
@@ -2545,7 +2545,7 @@ $('hiddenMode').onclick=privacy;$('palette').onclick=commands;$('later').onclick
 if($('tabLayout'))$('tabLayout').onclick=()=>{
  tabMode=tabMode==='shrink'?'scroll':'shrink';
  save('tabMode',tabMode);applyTabMode();
- notify(tabMode==='shrink'?t3('Schede adattive (stile Brave)','Adaptive tabs (Brave style)','Адаптивные вкладки (как в Brave)'):t3('Schede scorrevoli','Scrollable tabs','Прокручиваемые вкладки'))
+ notify(tabMode==='shrink'?t3('Schede adattive','Adaptive tabs','Адаптивные вкладки'):t3('Schede scorrevoli','Scrollable tabs','Прокручиваемые вкладки'))
 };
 $('scale').onclick=()=>tabTools(current);$('addTab').oncontextmenu=e=>{e.preventDefault();key('private')};
 if(protection!=='2'&&read('onlyHTTPS',null)!==onlyHTTPS)save('onlyHTTPS',onlyHTTPS);

@@ -1,8 +1,8 @@
 //! Filtri nativi per il menu contestuale WebView2 (`ContextMenuRequested`).
 //!
-//! - Sul chrome KASE (`attach_chrome_context_menu`): zero menu nativo Edge su Home e toolbar;
+//! - Sul chrome KASE (`attach_chrome_context_menu`): zero menu nativo su Home e toolbar;
 //!   nei campi editabili (`input`/`textarea`) restano solo le voci di editing essenziali.
-//! - Sui tab web (`attach_tab_context_menu`): allowlist pulita in stile Brave, con rimozione
+//! - Sui tab web (`attach_tab_context_menu`): allowlist essenziale nativa KASE, con rimozione
 //!   di separatori orfani, iniziali, finali e consecutivi.
 
 #[cfg(target_os = "windows")]
@@ -25,7 +25,7 @@ mod imp {
         "selectAll",
     ];
 
-    const BRAVE_STYLE_ALLOWED: &[&str] = &[
+    const WEB_CONTEXT_ALLOWED: &[&str] = &[
         // Navigazione
         "back",
         "forward",
@@ -71,8 +71,8 @@ mod imp {
             .any(|item| item.eq_ignore_ascii_case(name))
     }
 
-    fn is_allowed_brave_style(name: &str) -> bool {
-        BRAVE_STYLE_ALLOWED
+    fn is_allowed_web_context(name: &str) -> bool {
+        WEB_CONTEXT_ALLOWED
             .iter()
             .any(|item| item.eq_ignore_ascii_case(name))
     }
@@ -193,7 +193,7 @@ mod imp {
             };
             unsafe {
                 if let Ok(items) = args.MenuItems() {
-                    filter_items(&items, is_allowed_brave_style);
+                    filter_items(&items, is_allowed_web_context);
                     let mut count = 0u32;
                     if items.Count(&mut count).is_err() || count == 0 {
                         let _ = args.SetHandled(true);

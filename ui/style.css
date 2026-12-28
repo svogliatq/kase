@@ -501,7 +501,7 @@ body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!impo
 .importRow button{width:auto;flex:1 1 130px;min-height:38px;justify-content:center;font-weight:600}
 :is(.tab,.departing) img.fav{width:15px;height:15px;border-radius:3px;object-fit:contain;flex:none}
 
-/* KASE 0.2.3: Brave-style adaptive shrinking tabs + scroll toggle */
+/* KASE 0.2.3: Adaptive shrinking tabs + scroll toggle */
 #titlebar{overflow:hidden}
 #win{flex:none}
 #tabLayout{width:30px;height:30px}
@@ -670,7 +670,7 @@ body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!impo
 .fpsRange::-webkit-slider-thumb:hover{transform:scale(1.12)}
 .fpsTicks{grid-column:1 / -1;display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);padding:0 2px;font-variant-numeric:tabular-nums}
 
-/* KASE 0.5.2–0.5.3: Live tab backdrop under panels, Apple motion & native Windows cursor audit */
+/* KASE 0.5.2–0.5.3: Live tab backdrop under panels, KASE Fluid motion & native Windows cursor audit */
 #tabBackdrop{position:fixed;left:0;top:var(--top);width:100vw;height:calc(100dvh - var(--top));object-fit:fill;pointer-events:none;z-index:1;background:#fff;opacity:1;transition:opacity var(--dur-close) var(--ease-close)}
 body.panel-closing #tabBackdrop{opacity:0}
 .importHead{flex-wrap:wrap}

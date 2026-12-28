@@ -17,7 +17,7 @@
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
  <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.5.3">0.5.3</button>
- <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive (stile Brave)"></button>
+ <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive"></button>
  <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+Shift+P)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
  <div id="win"><button id="min" data-i="minus" title="Riduci a icona"></button><button id="max" data-i="square" title="Ingrandisci"></button><button id="exit" data-i="x" title="Chiudi finestra"></button></div>
@@ -66,7 +66,7 @@
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
     <h3><img src="word.svg" alt="KASE"> <span>0.5.3</span></h3>
-    <p>Animazioni coerenti stile Apple (solo transform/opacity), fix chiusura pannelli, fix salto sfondo Home al ripristino e aggiornamento 1-clic</p>
+    <p>Animazioni coerenti KASE Fluid (solo transform/opacity), fix chiusura pannelli, fix salto sfondo Home al ripristino e aggiornamento 1-clic</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
@@ -83,7 +83,7 @@
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
-    <h4>Animazioni Stile Apple, Fix Chiusura Pannelli &amp; Restore Home (0.5.3)</h4>
+    <h4>Animazioni KASE Fluid, Fix Chiusura Pannelli &amp; Restore Home (0.5.3)</h4>
     <p>Sistema di movimento unificato solo GPU (<code>transform</code> + <code>opacity</code>) con curve morbide in apertura e uscita secca simmetrica su tutti i pannelli laterali (Cronologia inclusa), menu 3 puntini e modali centrate; sfumatura sincronizzata di <code>#tabBackdrop</code>, macchina a stati anti-blocco su aperture rapide, fix definitivo del salto sfondo Home al ripristino da minimizzato e aggiornamento automatico 1-clic.</p>
     <h4>Bug Bloccanti Win32, Web &amp; QA (0.5.2)</h4>
     <p>Risolta la pagina nera sotto i pannelli tramite snapshot <code>#tabBackdrop</code> con velo semi-trasparente e reveal sincronizzato; ripristinato il doppio clic sulla barra titolo per Maximize/Restore senza conflitto con il trascinamento; clic sul logo KASE e pulsante Home ora non distruttivi (la pagina resta viva in background con ritorno rapido tramite Indietro); importatore opt-in con rilevamento dinamico di profili Chromium/Firefox e badge profilo; audit completo dei cursori nativi Windows e logo <code>mark.svg</code> #2E rifinito senza bordo esterno.</p>
@@ -105,7 +105,7 @@
    </div>
   </div>
   <details class="previous"><summary>KASE 0.3.3 <span>Estensioni MV3, Audit Globale e Risparmio RAM</span></summary><p>Estensioni Chromium MV3 con gestione live, importazione selettiva, risparmio memoria WebView2 escludendo audio in background, OAuth/Cloudflare fix, ciclo focus HWND e controllo runtime Evergreen.</p></details>
-  <details class="previous"><summary>KASE 0.2.3 <span>Importatore, Favicon e Schede Adattive</span></summary><p>Google predefinito, lingua automatica, importazione da Brave/Chrome/Edge/Opera/Firefox con parser SNSS, favicon reali con cache su disco e barra schede adattiva stile Brave.</p></details>
+  <details class="previous"><summary>KASE 0.2.3 <span>Importatore, Favicon e Schede Adattive</span></summary><p>Google predefinito, lingua automatica, importazione multi-browser con parser SNSS, favicon reali con cache su disco e barra schede adattiva.</p></details>
   <details class="previous"><summary>KASE 0.1.0 <span>Prima release Rust + WebView2</span></summary><p>Host nativo in Rust con scudo K, bordi Windows 11, scorciatoie globali, fullscreen video HTML5, IPC JSON, Solo HTTPS sincrono, SmartScreen attivo e animazioni a 120–144Hz.</p></details>
   <details class="previous"><summary>Roadmap 0.4.x <span>In arrivo</span></summary><p>Mini-player YouTube floating (PiP), selettore personaggi Nuova Scheda, tray icon con avvio automatico e installer KASE-Setup.exe.</p></details>
  </div>
