@@ -11,7 +11,7 @@
 
 ---
 
-## Funzionalità principali (`0.5.0`)
+## Funzionalità principali (`0.5.1`)
 
 - **Host nativo in Rust (`winit` + `wry` / WebView2)**: ~22 MB di RAM host, pacchetto portabile sotto **1 MB** (`KASE.exe` + `ui/`), finestra borderless Windows 11 con angoli arrotondati e Snap Layouts.
 - **Motore Overlay Nativo**: pillola permessi (microfono/fotocamera), Toast e suggerimenti barra indirizzi flottanti sopra qualsiasi sito o video senza mai nascondere la scheda attiva (**0% CPU/GPU a riposo**, zero `backdrop-filter`).

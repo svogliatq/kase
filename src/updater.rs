@@ -285,6 +285,31 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
     let pkg_s = esc(&pkg_path);
     let exe_s = esc(&current_exe);
     let dir_s = esc(&app_dir);
+    let icon_refresh = format!(
+        "try {{\n\
+         $icoSrc = '{dir_s}\\ui\\kase.ico'\n\
+         $iconLoc = '{exe_s},0'\n\
+         if (Test-Path -LiteralPath $icoSrc) {{\n\
+           $h8 = (Get-FileHash -Algorithm SHA256 -LiteralPath $icoSrc).Hash.Substring(0,8).ToLowerInvariant()\n\
+           $verIco = \"{dir_s}\\ui\\kase-$h8.ico\"\n\
+           if (-not (Test-Path -LiteralPath $verIco)) {{ Copy-Item -LiteralPath $icoSrc -Destination $verIco -Force }}\n\
+           Get-ChildItem -Path '{dir_s}\\ui' -Filter 'kase-*.ico' -ErrorAction SilentlyContinue | Where-Object {{ $_.FullName -ne $verIco }} | Remove-Item -Force -ErrorAction SilentlyContinue\n\
+           $iconLoc = \"$verIco,0\"\n\
+         }}\n\
+         $ws = New-Object -ComObject WScript.Shell\n\
+         $dirs = @([Environment]::GetFolderPath('Desktop'), \"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\", \"$env:APPDATA\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\")\n\
+         foreach ($d in $dirs) {{\n\
+           $lnk = Join-Path $d 'KASE.lnk'\n\
+           if (Test-Path -LiteralPath $lnk) {{\n\
+             $sc = $ws.CreateShortcut($lnk)\n\
+             if ($sc.IconLocation -ne $iconLoc) {{ $sc.IconLocation = $iconLoc; $sc.Save() }}\n\
+           }}\n\
+         }}\n\
+         Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class KaseSh {{ [DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b); }}' -ErrorAction SilentlyContinue\n\
+         [KaseSh]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)\n\
+         Start-Process -FilePath \"$env:WINDIR\\System32\\ie4uinit.exe\" -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue\n\
+         }} catch {{}}\n"
+    );
     let script = if is_zip {
         format!(
             "$pidToWait = {pid}\n\
@@ -296,6 +321,7 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
              if ($newExe) {{ for ($i=0; $i -lt 5; $i++) {{ try {{ Copy-Item -LiteralPath $newExe.FullName -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }} }}\n\
              $newUi = Get-ChildItem -Path $extract -Recurse -Directory -Filter 'ui' | Select-Object -First 1\n\
              if ($newUi) {{ New-Item -ItemType Directory -Path '{dir_s}\\ui' -Force | Out-Null; Copy-Item -Path ($newUi.FullName + '\\*') -Destination '{dir_s}\\ui\\' -Recurse -Force }}\n\
+             {icon_refresh}\
              Start-Process -FilePath '{exe_s}' -WorkingDirectory '{dir_s}'\n"
         )
     } else {
@@ -304,6 +330,7 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
              $waited = 0\n\
              while ((Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) -and $waited -lt 120) {{ Start-Sleep -Milliseconds 250; $waited++ }}\n\
              for ($i=0; $i -lt 5; $i++) {{ try {{ Copy-Item -LiteralPath '{pkg_s}' -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }}\n\
+             {icon_refresh}\
              Start-Process -FilePath '{exe_s}' -WorkingDirectory '{dir_s}'\n"
         )
     };

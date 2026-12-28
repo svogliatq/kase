@@ -1,33 +1,72 @@
 # KASE Browser — Roadmap verso la 1.0.0
 
-Piano evolutivo di **KASE** (Rust + WebView2) dalla `0.5.0` alla `1.0.0`, mantenendo i principi guida: zero bloat, animazioni GPU fluide (`transform`/`opacity`), zero `backdrop-filter` pesanti e 0% overhead a riposo / in background.
+Piano evolutivo di **KASE** (Rust + WebView2) dalla `0.5.1` alla `1.0.0`, mantenendo i principi guida: zero bloat, animazioni GPU fluide (`transform`/`opacity`), zero `backdrop-filter` pesanti e 0% overhead a riposo / in background.
 
 ---
 
-## v0.5.0 — Logo #2E, Sfondo Custom B&N, Avvio con Windows & Browser Predefinito (Rilasciata)
-- **Sfondo Custom Nuova Scheda B&N**: caricamento immagine locale convertita in WebP B&N con sfumatura single-pass anti-banding e micro-dithering.
-- **Logo KASE #2E nativo Windows**: icona multi-risoluzione `16`–`256 px`, `ICON_SMALL` + `ICON_BIG`, `AppUserModelID` e `VERSIONINFO`.
-- **Avvio automatico con Windows (`HKCU`)**: switch nativo in *Impostazioni → Generali* sincronizzato col registro Windows.
-- **Browser Predefinito + Link Esterni Single-Instance**: registrazione completa `HKCU` (`http`/`https`/`.html`) senza privilegi admin e apertura istantanea di link esterni (Discord, Telegram, ecc.) nell'istanza KASE già aperta.
-- **Zero `backdrop-filter` & Stabilità 30+ schede**: rimozione totale dei blur pesanti, `TrySuspend`/`Resume` async-safe e Z-order overlay blindato.
+## v0.5.1 — Motore, RAM, Processi, Stabilità & 0% GPU (Completata)
+- **RAM sotto Chrome & meno processi**: rimozione di `--js-flags=--optimize-for-size` dal default, aggiunta di `--process-per-site` e `--renderer-process-limit=6`, disabilitazione telemetria/servizi inutili Edge/Chromium senza intaccare GPU, HTTP/3, DRM, OAuth o download.
+- **Gestione memoria WebView2**: `MemoryUsageLevel::Low` su `chrome`, `overlay` e schede inattive; `TrySuspend`/`Resume` deterministico su `overlay`; trim debounced (12 s) del working set su perdita focus/minimizzazione (protetto da audio/download attivi).
+- **Tab Discarding configurabile (`5 / 10 / 30 min / Mai`) + scaricamento manuale**: distruzione del controller WebView2 delle schede inattive (escludendo scheda attiva, fissate, audio e download) con indicatore discreto nella tab bar, ricaricamento istantaneo al clic e voce «Scarica dalla memoria» nel menu contestuale.
+- **Profilo release snello**: `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
+- **Stabilità Win32**: Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) anti-zombie, clamp multi-monitor via `MonitorFromRect` / `GetMonitorInfoW`, controllo nativo WebView2 Runtime con `MessageBoxW`, audit `.unwrap()`/`.expect()` e rimozione residui `ARKION`.
+- **Zero GPU in background & Slider FPS**: riscrittura leggera di `ui/scene.js` (delta-time con clamp `50 ms`, `dpr = 1`, offscreen star cache, cap FPS reale), slider discreto `Off / 15 / 24 / 30 / 60 / 120 / Max` sincronizzato tra Personalizza, Impostazioni, pulsante `||` e `config.json`.
+- **Fix salto sfondo Home**: rimossa la transizione indesiderata al ripristino da minimizzato e ignorati i resize `0×0`.
+- **Refresh icona Windows**: `kase-<hash8>.ico` versionato nell'updater + `SHChangeNotify` al cambio versione.
 
-## v0.5.1 / v0.6.0 — Download Live Overlay, Modalità Gioco & Split View
-- **Download Live Overlay**: pillola nativa di progresso download in tempo reale sopra le pagine (velocità, barra leggera, apertura rapida a fine download).
-- **Modalità Gioco (1 clic / automatica)**: sospensione immediata (`TrySuspend`) di tutte le schede non audio e congelamento UI durante le sessioni di gioco per 0% interferenze su FPS e ping.
-- **Indicatore visivo tab sospese**: feedback discreto sulle schede congelate in RAM per distinguere a colpo d'occhio quelle attive da quelle sospese.
-- **Split View (affiancamento 2 schede)** & **Quick Peek**: visualizzazione affiancata ridimensionabile di due WebView2 e anteprima rapida dei link in overlay.
+## v0.5.2 — Bug Bloccanti Win32, Web & QA
+- **Ridimensionamento finestra sui 4 lati e angoli (`WM_NCHITTEST`)**.
+- **Doppio clic sulla barra libera** per passare da massimizzato a finestra.
+- **Fix scia bianca sui 4 bordi in Fullscreen** su YouTube/streaming.
+- **Fix pagina web che diventa nera** aprendo i 3 puntini o i pannelli proprietari.
+- **Fix clic sul logo "Kase" in alto a sinistra** che cancella la pagina senza poter tornare indietro.
+- **Fix siti chiari (Pinterest/Vinted)** + verifica DRM/OAuth/PDF.
+- **Logo "K" pulito in barra schede** (`ui/mark.svg` allineato a `kase.ico`) + cursori nativi Windows.
+- **Importazione browser opt-in** (copia sicura SQLite a browser aperti) con rilevamento dinamico di tutti i browser Chromium presenti sul PC + Firefox (rimuovendo l'elenco fisso incoerente di 4 nomi).
 
-## v0.7.0 — Workspace Live
-- **Workspace separati e switch istantaneo**: gruppi di lavoro persistenti (es. Gaming, Studio, Lavoro) con cambio rapido da toolbar/scorciatoia e sospensione automatica dei workspace inattivi.
+## v0.5.3 — Animazioni "Stile Apple" & Polish UI
+- **Unificazione animazioni apertura/chiusura** usando solo `transform` + `opacity` (eliminazione delle animazioni su `width`/`height` che schiacciano o spostano il testo in chiusura su Cronologia, Modifica sito, 3 puntini e pannelli).
+- **Direzioni coerenti tra tutti i pannelli proprietari** e completamento del fade-out CSS prima che Rust nasconda `overlay`.
+- **Collasso fluido delle schede alla chiusura** senza teletrasporto.
+- **Audit zero `backdrop-filter: blur()`**, audit DPI 100/125/150% e testi IT/EN.
 
-## v0.8.0 — Tray Icon & Mini-Player PiP
-- **Tray Icon nativa Win32**: chiusura opzionale nell'area di notifica con menu rapido.
-- **Mini-Player YouTube Floating (PiP)**: finestra video compatta sempre in primo piano mentre navighi in altre schede o app.
+## v0.6.0 — Velocità Pura & Adblocker (Prima release pubblica)
+- **Adblocker nativo in Rust a zero-allocazioni** (`KASE Shell` / `KASE Guard`).
+- **Lazy Restore all'avvio + avvio di default su Home a destra** (con 3 opzioni in Impostazioni e salto diretto su link esterni).
+- **Profilo `Veloce` / `Eco`** (`--optimize-for-size` opzionale solo in `Eco`) + taglio `overlay` in idle + pulsante «Libera RAM ora».
+- **Icona audio + Mute tab in 1 clic**.
+- **URL Cleaner** (`utm_*`, `fbclid`, `gclid`, `si`).
+- **Bangs locali** (`!yt`, `!g`, `!w`, `!gh`, `!rd`).
+- **Blocco silenzioso popup notifiche**.
+- **Gestione crash scheda (`ProcessFailed`)**.
 
-## v0.9.0 — Preset Home WebP & Audit Finale Pre-1.0
-- **Selettore personaggi Nuova Scheda**: scelta chiusa in «Personalizza» tra *Default* (animato), 6 preset B&N ottimizzati in **WebP** (<1 MB totale) e *Nessuno* (solo cielo stellato).
-- **Audit globale finale**: verifica completa di `REGRESSION_CHECK.md` su YouTube, Twitch, Discord, Google/Docs, Reddit, X, GitHub, memoria su 60+ schede e zero warning.
+## v0.7.0 — Multi-Finestra, Tab Tear-Off & Temi
+- **Architettura multi-finestra nello stesso processo** (`Ctrl+N`, `ICoreWebView2Environment` condiviso).
+- **Tab Tear-Off e riaggancio tra finestre** via `SetParentWindow` senza ricaricare + isolamento rigoroso tra finestre normali e Finestra Privata.
+- **Tema Chiaro / Scuro / Sistema** completo su tutta la UI.
 
-## v1.0.0 — Release Stabile & Distribuzione
-- **Installer `KASE-Setup.exe`**: installazione/aggiornamento con un solo eseguibile, collegamenti automatici Desktop + Menu Start e disinstallazione pulita.
-- **GitHub Release ufficiale**: pacchetto firmato/verificato con SHA-256 compatibile con l'updater integrato di KASE.
+## v0.8.0 — Browser Quotidiano Completo
+- **Adblocker v2** (liste auto-aggiornanti, regole custom, cosmetica e cookie banner).
+- **Cronologia (`Ctrl+H`) & Download (`Ctrl+J`)**.
+- **Picture-in-Picture (PiP)**.
+- **Traduttore pagina**.
+- **Dark Mode forzata sui siti / Modalità Lettura**.
+- **Autofill/Password nativo pulito**.
+- **Barra Preferiti «Solo su Nuova Scheda»**.
+- **Menu tasto destro completo su tab**.
+- **Zoom per dominio**.
+- **Screenshot rapido (`Ctrl+Shift+S`)**.
+- **`Ctrl+F` completo con contatore**.
+- **Tetto cache disco (`--disk-cache-size`)**.
+
+## v0.9.0 — Power Features Opt-in, 0 Bloat
+- **Split View** (2 schede affiancate).
+- **Vertical Tabs opzionali + Barra compatta**.
+- **Command Palette (`Ctrl+K`)**.
+- **Profili / Workspaces separati** (sessioni e cookie isolati).
+- **Personalizzazione accenti**.
+
+## v1.0.0 — Architettura Ibrida Nativa
+- **Riscrittura della sola cornice superiore** (barra schede, toolbar, barra indirizzi) in Rust nativo per eliminare definitivamente le WebView `chrome` e `overlay` (-60/90 MB e -2 processi fissi a browser vuoto).
+- **Pagine interne `kase://`**.
+- **Audit finale di prestazioni/sicurezza e rilascio stabile**.

@@ -11,7 +11,7 @@ let language=['it','en','ru'].includes(rawLang)?rawLang:autoLang;
 const tr=key=>{
  if(language==='it'&&Object.hasOwn(italiano,key))return italiano[key];
  if(language==='en'&&Object.hasOwn(english,key))return english[key];
- return typeof key==='string'?key.replaceAll('ARKION','KASE'):key;
+ return typeof key==='string'?key.replaceAll('KASE','KASE'):key;
 };
 const locale=()=>language==='it'?'it-IT':language==='en'?'en-GB':'ru-RU';
 // Take a single snapshot of the static shell before tabs or user data are inserted.
@@ -134,6 +134,10 @@ function send(...args){
  else if(cmd==='custom-bg-reset')payload={cmd};
  else if(cmd==='autostart-set')payload={cmd,enabled:!!args[1]};
  else if(cmd==='set-default-browser')payload={cmd};
+ else if(cmd==='config-fps')payload={cmd,fps:String(args[1]||'30')};
+ else if(cmd==='config-discard')payload={cmd,mins:+args[1]};
+ else if(cmd==='discard')payload={cmd,id:+args[1]};
+ else if(cmd==='pin')payload={cmd,id:+args[1],pinned:+args[2]};
  else if(cmd==='overlay-suggest')payload={cmd,left:+args[1],top:+args[2],width:+args[3],title:String(args[4]||''),items:Array.isArray(args[5])?args[5]:[],pick:+args[6],seq:+args[7]};
  else if(cmd==='overlay-suggest-pick')payload={cmd,pick:+args[1]};
  else if(cmd==='copy-text')payload={cmd,text:String(args[1]||'')};
@@ -141,7 +145,15 @@ function send(...args){
 }
 const engines={Google:'https://www.google.com/search?q=',DuckDuckGo:'https://duckduckgo.com/?q=','Brave Search':'https://search.brave.com/search?q=',Startpage:'https://www.startpage.com/sp/search?query=',Bing:'https://www.bing.com/search?q=',Яндекс:'https://ya.ru/search/?text='};
 const defaults=[['YouTube','https://www.youtube.com/','youtube'],['Telegram','https://web.telegram.org/','telegram'],['VK','https://vk.com/','vk'],['GitHub','https://github.com/','github']];
-let quick=read('quick',defaults.slice()),marks=read('marks',[]),engine=read('engine','Google'),motion=read('motion',!matchMedia('(prefers-reduced-motion: reduce)').matches),showClock=read('clock',true);
+const FPS_STEPS=['off','15','24','30','60','120','max'];
+let fpsMode=read('fpsMode','30');
+if(!FPS_STEPS.includes(fpsMode))fpsMode='30';
+let lastActiveFps=read('lastActiveFps','30');
+if(!FPS_STEPS.includes(lastActiveFps)||lastActiveFps==='off')lastActiveFps='30';
+let discardMins=Number(read('discardMins',10));
+if(![0,5,10,30].includes(discardMins))discardMins=10;
+let quick=read('quick',defaults.slice()),marks=read('marks',[]),engine=read('engine','Google'),motion=fpsMode!=='off'&&read('motion',!matchMedia('(prefers-reduced-motion: reduce)').matches),showClock=read('clock',true);
+if(!motion)fpsMode='off';
 let shower=read('shower',!matchMedia('(prefers-reduced-motion: reduce)').matches);
 let blink=read('blink',true),hairOn=read('hairOn',true);
 const intro=$('intro');
@@ -196,7 +208,7 @@ function toURL(input,search=true){
  const host=/^(?:localhost|\[[0-9:a-f]+\]|[^\s\/:@]+\.[^\s\/:@.]+)(?::\d+)?(?:[\/?#]|$)/i.test(value);
  if(web||host){
    if(value.includes('\\')||/^https?:\/\/(?:[/?#]|[^/?#]*@)/i.test(value))return '';
-   try{const u=new URL(web?value:'https://'+value);if(u.hostname.replace(/\.+$/,'')!=='arkion.invalid'&&!u.username&&!u.password&&/^https?:$/.test(u.protocol)&&u.href.length<=8000)return u.href}catch{}
+   try{const u=new URL(web?value:'https://'+value);if(u.hostname.replace(/\.+$/,'')!=='kase.invalid'&&!u.username&&!u.password&&/^https?:$/.test(u.protocol)&&u.href.length<=8000)return u.href}catch{}
    return ''
  }
  if(!search||/^[a-z][a-z0-9+.-]*:/i.test(value))return '';
@@ -235,7 +247,7 @@ function showTab(){
  if(current.issue?.crashed){send('activate',0);render(true);connectionDialog(current);return}
  if(current.lazy){
     if(onlyHTTPS&&current.url.startsWith("http:")){send("activate",0);render(true);requestHTTPS(current.url);return}
-    current.lazy=false;current.restoring=true;current.loading=true;
+    current.lazy=false;current.discarded=false;current.restoring=true;current.loading=true;
     send(current.compat?'compat':current.privateTab?'private':'go',current.id,current.url);render(true);return
  }
  send('activate',current.url?current.id:0);render(true);if(current.issue)connectionDialog(current);
@@ -262,7 +274,7 @@ function navigate(value){
  const url=toURL(value);
  if(!url){hideFloat();if(value.trim())openPanel(tr('Проверь адрес'),el('p',tr('Введи адрес сайта по HTTP или HTTPS либо поисковый запрос.')));return}
  if(onlyHTTPS&&url.startsWith('http:')&&!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(url)){hideFloat();requestHTTPS(url);return}
- if(!bridge){hideFloat();if(temporary(current))openPanel(tr('Нужен ARKION'),el('p',tr('Запусти ARKION.exe, чтобы открыть вкладку в режиме инкогнито.')));else location.assign(url);return}
+ if(!bridge){hideFloat();if(temporary(current))openPanel(tr('Нужен KASE'),el('p',tr('Запусти KASE.exe, чтобы открыть вкладку в режиме инкогнито.')));else location.assign(url);return}
  // Invia subito l'IPC di navigazione a Rust (ms 0) prima di chiudere overlay/renderizzare.
  current.restoring=false;current.lazy=false;current.draft='';current.updates=false;current.url=url;current.issue=null;current.title=hostname(url);current.loading=true;
  send(current.compat?'compat':current.privateTab?'private':'go',current.id,url);
@@ -339,16 +351,17 @@ function beginTabMove(e,t){
  window.addEventListener('blur',()=>finish(false),opts);
  window.addEventListener('keydown',ev=>{if(ev.key==='Escape')finish(false)},opts)
 }
-let tabMove=null,lastActiveTabId=0,lastTabCount=0;
+let tabMove=null,lastActiveTabId=0,lastTabCount=0,preservedBeforeClear=null;
 function renderTabs(){
  snapshot();
  const strip=$('tabs');
  for(const [index,t] of tabs.entries()){
    const host=t.url?hostname(t.url).toLowerCase():'';
-   const key=JSON.stringify([language,t.title,host,t.pinned,t.privateTab,t.compat,t.updates,t.loading,!!t.issue,t.muted,!!t.url]);
+   const key=JSON.stringify([language,t.title,host,t.pinned,t.privateTab,t.compat,t.updates,t.loading,!!t.issue,t.muted,!!t.url,!!t.discarded]);
    const cached=tabNodes.get(t);
    if(cached?.key===key){
       cached.tab.classList.toggle('active',current===t);
+      cached.tab.classList.toggle('discarded',!!t.discarded);
       if(strip.children[index]!==cached.tab){strip.insertBefore(cached.tab,strip.children[index]||null)}
       continue
    }
@@ -356,7 +369,9 @@ function renderTabs(){
       cached.tab.classList.toggle('active',current===t);
       continue
    }
-   const tab=el('div','','tab'+(current===t?' active':''));tab.classList.toggle('pinned',!!t.pinned);tab.classList.toggle('secret',temporary(t));tab.title=t.privateTab?(t.url?tr('Режим инкогнито · ')+t.title:t.title):t.compat?tr('Отдельное подключение · ')+t.title:t.title;
+   const tab=el('div','','tab'+(current===t?' active':''));tab.classList.toggle('pinned',!!t.pinned);tab.classList.toggle('secret',temporary(t));tab.classList.toggle('discarded',!!t.discarded);
+   const baseTitle=t.privateTab?(t.url?tr('Режим инкогнито · ')+t.title:t.title):t.compat?tr('Отдельное подключение · ')+t.title:t.title;
+   tab.title=t.discarded?baseTitle+' · '+t3('In pausa (scaricata)','Unloaded (sleeping)','Выгружена из памяти'):baseTitle;
    if(!cached&&effects&&strip.childElementCount)tab.classList.add('arrive');
    let img;
    const isExt=isExtURL(t.url);
@@ -478,15 +493,64 @@ function pickCustomBg(){
  inp.onchange=()=>{const f=inp.files?.[0];if(f)processCustomBgFile(f)};
  inp.click()
 }
+function fpsLabel(mode){
+ const m=String(mode||'30').toLowerCase();
+ if(m==='off')return t3('Off','Off','Выкл');
+ if(m==='max')return t3('Max','Max','Макс');
+ return m+' FPS'
+}
+function syncFpsControls(){
+ const idx=Math.max(0,FPS_STEPS.indexOf(fpsMode));
+ for(const inp of document.querySelectorAll('.fpsRange'))inp.value=String(idx);
+ for(const b of document.querySelectorAll('.fpsBadge'))b.textContent=fpsLabel(fpsMode)
+}
+function setFpsMode(next,syncRust=true){
+ const normMode=FPS_STEPS.includes(String(next||'').toLowerCase())?String(next).toLowerCase():'30';
+ fpsMode=normMode;
+ save('fpsMode',fpsMode);
+ if(fpsMode!=='off'){
+   lastActiveFps=fpsMode;
+   save('lastActiveFps',lastActiveFps);
+   motion=true;
+   if(!hairOn&&!blink&&!shower){hairOn=blink=true;save('hairOn',true);save('blink',true)}
+ }else{
+   motion=false
+ }
+ save('motion',motion);
+ syncFpsControls();
+ updateMotion();
+ if(syncRust)send('config-fps',fpsMode)
+}
+function fpsControl(){
+ const wrap=el('div','','fpsRow');
+ const lbl=el('span',t3('Fluidità sfondo (FPS)','Background FPS','Частота фона (FPS)'));
+ const badge=el('span',fpsLabel(fpsMode),'fpsBadge');
+ const rWrap=el('div','','fpsRangeWrap');
+ const range=el('input','','fpsRange');
+ range.type='range';range.min='0';range.max=String(FPS_STEPS.length-1);range.step='1';
+ range.value=String(Math.max(0,FPS_STEPS.indexOf(fpsMode)));
+ range.setAttribute('aria-label',lbl.textContent);
+ range.oninput=()=>{const m=FPS_STEPS[+range.value]||'30';setFpsMode(m,true)};
+ rWrap.append(range);
+ const ticks=el('div','','fpsTicks');
+ for(const step of FPS_STEPS)ticks.append(el('span',step==='off'?'Off':step==='max'?'Max':step));
+ wrap.append(lbl,badge,rWrap,ticks);
+ return wrap
+}
 function updateMotion(){
- const key=[motion,hairOn,blink,shower,power,!!current.url,current.updates,modal.open,winOccluded,winFocused,hasCustomBg].join('|');
+ const active=motion&&fpsMode!=='off';
+ const key=[active,fpsMode,hairOn,blink,shower,power,!!current.url,current.updates,modal.open,winOccluded,winFocused,document.hidden,hasCustomBg].join('|');
  if(motionState===key)return;
  motionState=key;
- $('showerToggle').checked=shower&&motion;
- const showHome=!current.url&&!current.updates&&!modal.open&&!winOccluded&&winFocused;
- window.starfall?.(shower&&motion&&showHome);
- const moving=motion&&((!hasCustomBg&&(hairOn||blink))||shower);$('motion').replaceChildren(icon(moving?'pause':'play'));$('motion').title=moving?tr('Остановить анимацию на главной'):tr('Включить анимацию на главной');
- window.scene?.(motion&&hairOn&&!hasCustomBg,showHome,Number(power),motion&&blink&&!hasCustomBg)
+ if($('showerToggle'))$('showerToggle').checked=shower&&active;
+ const showHome=!current.url&&!current.updates&&!modal.open&&!winOccluded&&winFocused&&!document.hidden;
+ const homePaused=!showHome||!active;
+ document.documentElement.classList.toggle('scene-paused',homePaused);
+ window.starfall?.(!homePaused&&shower);
+ const moving=active&&((!hasCustomBg&&(hairOn||blink))||shower);
+ $('motion').replaceChildren(icon(moving?'pause':'play'));
+ $('motion').title=moving?tr('Остановить анимацию на главной'):tr('Включить анимацию на главной');
+ window.scene?.(!homePaused&&hairOn&&!hasCustomBg,showHome,Number(power),!homePaused&&blink&&!hasCustomBg,fpsMode)
 }
 function setGlyph(id,key){
  const target=$(id);
@@ -864,7 +928,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.5.0';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.5.1';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -1088,7 +1152,7 @@ function library(mode){
       const r=row(title,go,del,stamp+(hostname(v.url)||'KASE'),switcher&&v===current?'check':book?'bookmark':'globe');r.firstChild.onauxclick=e=>{if(e.button===1&&!switcher&&safeURL(v.url)&&add(!!current.privateTab))navigate(v.url)};
       r.firstChild.title=v.url||title;list.append(r)
    });
-   if(!list.children.length)list.append(el('p',q?tr('Совпадений нет.'):book?tr('Нажми на звезду в адресной строке или Ctrl+D, чтобы сохранить сайт.'):logOn?tr('Сохранённых посещений пока нет.'):tr('История ARKION выключена. Движок может хранить данные сайтов отдельно.')))
+   if(!list.children.length)list.append(el('p',q?tr('Совпадений нет.'):book?tr('Нажми на звезду в адресной строке или Ctrl+D, чтобы сохранить сайт.'):logOn?tr('Сохранённых посещений пока нет.'):tr('История KASE выключена. Движок может хранить данные сайтов отдельно.')))
  }
  input.oninput=refresh;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();list.querySelector('.link')?.click()}};
  const nodes=[input];
@@ -1229,9 +1293,24 @@ function notes(){
  area.placeholder=tr('Запиши идею, ссылку или список дел…');area.oninput=()=>save('memo',area.value);
  dialog(tr('Заметки'),[area,el('p',tr('Текст сохраняется на этом компьютере.')),...(bridge?[button(tr('Защищённая заметка'),lockedNote)]:[])],true);area.focus()
 }
-function changeMotion(on){if(on&&!hairOn&&!blink&&!shower){hairOn=blink=true;save('hairOn',true);save('blink',true)}motion=on;save('motion',on);updateMotion()}
-function appearance(){document.documentElement.dataset.tone=tone;document.documentElement.dataset.zoom=zoom;send('overlay-tone',tone)}
-const local=(ru,en)=>language==='it'&&Object.hasOwn(italiano,ru)?italiano[ru]:language==='en'?en:ru.replaceAll('ARKION','KASE');
+function changeMotion(on){
+ if(on){setFpsMode(lastActiveFps||'30',true)}
+ else{setFpsMode('off',true)}
+}
+let zoomTimer=0;
+function appearance(){
+ document.documentElement.dataset.tone=tone;
+ document.documentElement.dataset.zoom=zoom;
+ send('overlay-tone',tone)
+}
+function setZoomAnimated(nextZoom){
+ zoom=nextZoom;save('zoom',zoom);
+ document.documentElement.classList.add('zooming');
+ clearTimeout(zoomTimer);
+ zoomTimer=setTimeout(()=>document.documentElement.classList.remove('zooming'),280);
+ appearance()
+}
+const local=(ru,en)=>language==='it'&&Object.hasOwn(italiano,ru)?italiano[ru]:language==='en'?en:ru.replaceAll('KASE','KASE');
 let savingMode=validChoice('savingMode',['0','1','2'],'1');
 const deviceName=k=>+k===1?local('Микрофон','Microphone'):local('Камера','Camera');
 let rules=read('devices',[]).filter(r=>r&&typeof r.origin==='string'&&[1,2].includes(r.kind)&&typeof r.allow==='boolean');
@@ -1280,7 +1359,7 @@ function devicePanel(){
     }))
  }
  if(!secure)rows.push(el('p',local('Открой сайт по HTTPS в обычной вкладке, чтобы сохранить разрешение. В инкогнито доступ только разовый.','Open an HTTPS site in a regular tab to save permissions. Private grants last one request.')));
- rows.push(el('p',local('Без сохранённого решения ARKION спросит разрешение. Чтобы остановить текущую запись, закрой вкладку.','Without a saved decision KASE will ask. Close the tab to stop current capture.'),'fine'),
+ rows.push(el('p',local('Без сохранённого решения KASE спросит разрешение. Чтобы остановить текущую запись, закрой вкладку.','Without a saved decision KASE will ask. Close the tab to stop current capture.'),'fine'),
  item('tune',local('Выбрать микрофон в Windows','Choose microphone in Windows'),()=>send('sound-input')),
  item('tune',local('Микрофон в Windows','Windows microphone settings'),()=>send('mic-settings')),
  item('tune',local('Камера в Windows','Windows camera settings'),()=>send('camera-settings')));
@@ -1343,10 +1422,10 @@ function defaultResult(state){
  const status=$('defaultState');if(!status||!modal.open)return;
  const labels={
   both:t3('KASE è il tuo browser predefinito.','KASE is your default browser.','KASE установлен как браузер по умолчанию.'),
-  http:local('ARKION открывает HTTP. Выбери его также для HTTPS.','KASE opens HTTP. Select it for HTTPS too.'),
+  http:local('KASE открывает HTTP. Выбери его также для HTTPS.','KASE opens HTTP. Select it for HTTPS too.'),
   https:t3('KASE è il tuo browser predefinito (HTTPS).','KASE is your default browser (HTTPS).','KASE открывает HTTPS по умолчанию.'),
-  none:local('Выбери ARKION для HTTP и HTTPS в настройках Windows.','Choose KASE for HTTP and HTTPS in Windows Settings.'),
-  missing:local('ARKION не зарегистрирован в Windows. Проверь установку браузера.','KASE is not registered in Windows. Check your installation.'),
+  none:local('Выбери KASE для HTTP и HTTPS в настройках Windows.','Choose KASE for HTTP and HTTPS in Windows Settings.'),
+  missing:local('KASE не зарегистрирован в Windows. Проверь установку браузера.','KASE is not registered in Windows. Check your installation.'),
   error:local('Открой вручную параметры Windows → Приложения → Приложения по умолчанию.','Open Windows Settings → Apps → Default apps manually.')
  };
  status.textContent=labels[state]||local('Не удалось проверить выбор. Проверь HTTP и HTTPS в Windows.','Check HTTP and HTTPS in Windows. Status unavailable.');
@@ -1358,9 +1437,23 @@ function defaultResult(state){
 }
 
 function extraSettings(){
- const mode=select(local('Экономия памяти','Memory saver'),{'0':local('Выкл.','Off'),'1':local('Через 5 мин','After 5 min'),'2':local('Через 1 мин','After 1 min')},savingMode,v=>{savingMode=v;save('savingMode',v);send('memory-'+v)});
- mode.querySelector('select').id='memoryMode';
- return [group(mode),item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),browserCard()]
+ const discardRow=select(
+   t3('Scarica schede inattive','Unload inactive tabs','Выгружать неактивные вкладки'),
+   {
+     '5':t3('Dopo 5 min','After 5 min','Через 5 мин'),
+     '10':t3('Dopo 10 min','After 10 min','Через 10 мин'),
+     '30':t3('Dopo 30 min','After 30 min','Через 30 мин'),
+     '0':t3('Mai','Never','Никогда')
+   },
+   String(discardMins),
+   v=>{
+     discardMins=Number(v);
+     save('discardMins',discardMins);
+     send('config-discard',discardMins)
+   }
+ );
+ discardRow.querySelector('select').id='memoryMode';
+ return [group(discardRow),item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),browserCard()]
 }
 
 function t3(it,en,ru){return language==='it'?it:language==='ru'?ru:en}
@@ -1735,7 +1828,7 @@ function settings(section=0){
     group(select(tr('Угол экрана'),{tr:tr('Сверху справа'),tl:tr('Сверху слева'),br:tr('Снизу справа'),bl:tr('Снизу слева')},corner,v=>{corner=v;save('corner',v);applyHome()}),
     select(tr('Часовой пояс'),zones,zone,v=>{zone=v;resetZone();save('zone',zone);clock()}),
     select(tr('Размер поиска'),{small:tr('Компактный'),normal:tr('Обычный'),large:tr('Крупный')},searchSize,v=>{searchSize=v;save('searchSize',v);applyHome()})),
-    group(color,select(tr('Масштаб портрета'),{normal:tr('Обычный'),large:tr('Крупнее'),close:tr('Крупный план')},zoom,v=>{zoom=v;save('zoom',v);appearance()}),
+    group(color,select(tr('Масштаб портрета'),{normal:tr('Обычный'),large:tr('Крупнее'),close:tr('Крупный план')},zoom,setZoomAnimated),
      check(tr('Часы и дата'),showClock,on=>{showClock=on;save('clock',on);clock()})),
     group(check(tr('Анимации интерфейса'),effects,v=>{effects=v;save('effects',v);applyHome()}),select(tr('Скорость анимаций'),{slow:tr('Медленно'),normal:tr('Обычно'),fast:tr('Быстро')},speed,v=>{speed=v;save('speed',v);applyHome()}),check(tr('Движение волос'),motion&&hairOn,v=>{hairOn=v;save('hairOn',v);if(v)changeMotion(true);else updateMotion();settings(section)}),check(tr('Моргание'),blink&&motion,v=>{changeBlink(v);settings(section)}),check(tr('Звездопад'),shower&&motion,v=>{changeShower(v);settings(section)}),check(tr('Пропускать заставку'),!$('showIntro').checked,skip=>setIntro(!skip)),select(tr('Сила ветра'),{'0.55':tr('Лёгкая'),'1':tr('Обычная'),'1.35':tr('Выразительная')},power,v=>{power=v;save('wind',v);updateMotion()})),
     group(restoreToggle(),select(tr('Поиск'),Object.fromEntries(Object.keys(engines).map(n=>[n,tr(n)])),engine,v=>{engine=v;save('engine',engine);engineState()})),
@@ -1778,8 +1871,8 @@ function settings(section=0){
  const panels=[
   [defaults,importBtn,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],
   [heading('Поиск и часы'),group(engineRow,clockRows.children[2],timeRow,clockRows.children[0],clockRows.children[1]),shortcuts,cmd,reset(1)],
-  [preview,group(accent,zoomRow,customBgRow,select(t3('Barra delle schede','Tab bar style','Панель вкладок'),{shrink:t3('Adattive (stile Brave)','Adaptive (Brave style)','Адаптивные (как в Brave)'),scroll:t3('Scorrevoli','Scrollable','Прокрутка')},tabMode,v=>{tabMode=v;save('tabMode',v);applyTabMode()})),reset(2)],
-  [heading('Интерфейс'),group(effectsRow,speedRow),heading('Портрет и фон'),group(hairRow,windRow,blinkRow,starsRow),reset(3)],
+  [preview,group(accent,zoomRow,customBgRow,fpsControl(),select(t3('Barra delle schede','Tab bar style','Панель вкладок'),{shrink:t3('Adattive (stile Brave)','Adaptive (Brave style)','Адаптивные (как в Brave)'),scroll:t3('Scorrevoli','Scrollable','Прокрутка')},tabMode,v=>{tabMode=v;save('tabMode',v);applyTabMode()})),reset(2)],
+  [heading('Интерфейс'),group(effectsRow,speedRow),heading('Портрет и фон'),group(fpsControl(),hairRow,windRow,blinkRow,starsRow),reset(3)],
   [guard,note('Уровень защиты, HTTPS, блокировка трекеров, JavaScript и очистка истории.','Protection level, HTTPS, tracker blocking, JavaScript and history controls.')],
   [devices,item('tune',local('Выбрать микрофон в Windows','Choose microphone in Windows'),()=>send('sound-input')),note('В разделе «Ввод» выбери устройство записи. Это общий выбор Windows. Вкладку с голосовым чатом затем обнови.','Select the system input device in Sound, then reload your voice chat tab.')],
   [memory,note('Неактивные вкладки могут приостанавливаться. Звук, мини-плеер и выданный доступ к устройствам исключаются.','Inactive tabs may sleep. Audio, mini-player and device grants are excluded.')],
@@ -1881,7 +1974,7 @@ function menu(){
  dialog(tr('Меню'),rows,true)
 }
 function requestHTTPS(url){
- const a=[el('p',tr('Включён режим «Только HTTPS». ARKION остановил переход на HTTP-страницу.'))];
+ const a=[el('p',tr('Включён режим «Только HTTPS». KASE остановил переход на HTTP-страницу.'))];
  if(url)a.push(button(tr('Попробовать HTTPS'),()=>navigate(url.replace(/^http:/,'https:')),'action primary'));
  a.push(button(tr('Настройки приватности'),privacy));
  openPanel(tr('Переход остановлен'),...a)
@@ -1889,8 +1982,8 @@ function requestHTTPS(url){
 function privacy(){
  const hero=el('div','','trust');
  const badge=el('div','','crest');badge.append(icon('shield'));
- const slogan=el('strong',tr('Приватность в ARKION'));
- hero.append(badge,slogan,el('p',tr('ARKION — новый браузер для современного интернета. Каждый день мы работаем над тем, чтобы лучше защищать твои данные и помогать тебе оставлять меньше следов в сети.')));
+ const slogan=el('strong',tr('Приватность в KASE'));
+ hero.append(badge,slogan,el('p',tr('KASE — новый браузер для современного интернета. Каждый день мы работаем над тем, чтобы лучше защищать твои данные и помогать тебе оставлять меньше следов в сети.')));
  const start=button(tr('Режим инкогнито'),()=>key('private'),'action primary');
  start.prepend(icon('mask'));start.id='privateStart';
  const httpsRow=check(tr('Только HTTPS'),onlyHTTPS,on=>{onlyHTTPS=on;save('onlyHTTPS',on);send(on?'https-on':'https-off')});
@@ -1920,7 +2013,7 @@ function privacy(){
        visits=[];searches=[];closed=[];volatileHistory=false;lastSaved='';snapshot();return
     }
     memory.querySelector('input').checked=false;
-    dialog(tr('Удалить сохранённую историю?'),[el('p',tr('Удалить посещения, запросы и сохранённую сессию? Вкладки останутся открытыми. Пока режим включён, ARKION не записывает их адреса для восстановления. Данные сайтов сохраняются отдельно.')),
+    dialog(tr('Удалить сохранённую историю?'),[el('p',tr('Удалить посещения, запросы и сохранённую сессию? Вкладки останутся открытыми. Пока режим включён, KASE не записывает их адреса для восстановления. Данные сайтов сохраняются отдельно.')),
     button(tr('Удалить и включить'),()=>{
       try{localStorage.setItem('volatileHistory','true')}catch{notify(tr('Не удалось сохранить изменения'));return}
       try{for(const key of ['lastSession','visits','searches'])localStorage.removeItem(key)}
@@ -1936,24 +2029,34 @@ function privacy(){
     check(tr('Подсказки из локальных данных'),hints,on=>{hints=on;save('hints',on);hideFloat()}),
     check(tr('Помнить закрытые вкладки'),undo,on=>{undo=on;save('undo',on);if(!on)closed=[]}),memory
  );
- const clear=button(tr('Очистить данные сайтов'),()=>{
-   const confirm=button(tr('Очистить'),()=>{clearing=true;confirm.disabled=true;cancel.disabled=true;confirm.textContent=tr('Очистка…');send('clear')},'action primary');
+const clear=button(tr('Очистить данные сайтов'),()=>{
+   const confirm=button(tr('Очистить'),()=>{
+     clearing=true;confirm.disabled=true;cancel.disabled=true;confirm.textContent=tr('Очистка…');
+     preservedBeforeClear={};
+     try{
+       for(let i=0;i<localStorage.length;i++){
+         const k=localStorage.key(i);
+         if(k&&!['visits','searches','lastSession','devices'].includes(k))preservedBeforeClear[k]=localStorage.getItem(k);
+       }
+     }catch{preservedBeforeClear=null}
+     send('clear')
+   },'action primary');
    const cancel=button(tr('Отмена'),privacy);
    openPanel(tr('Очистить данные?'),el('p',tr('Вкладки сайтов закроются. Удалятся файлы cookie, кэш, история и сохранённые сеансы сайтов. Закладки, наборы, список чтения, заметки и настройки останутся.')),confirm,cancel)
  });
  clear.id='wipe';clear.disabled=!bridge;
  const explain=el('details'),summary=el('summary',tr('Что хранится и где'));
  explain.append(summary,
-  el('p',tr('Поисковые запросы получает выбранный поисковик. Сайты и WebView2 могут обрабатывать сетевые данные. Своего сборщика аналитики у ARKION нет.')),
-  el('p',tr('Вкладки в режиме инкогнито используют отдельный профиль WebView2 и общие между собой файлы cookie. ARKION не добавляет эти адреса в историю, наборы и списки закрытых страниц. Загрузки, заметки и сохранённые вручную закладки остаются на устройстве.')),
+  el('p',tr('Поисковые запросы получает выбранный поисковик. Сайты и WebView2 могут обрабатывать сетевые данные. Своего сборщика аналитики у KASE нет.')),
+  el('p',tr('Вкладки в режиме инкогнито используют отдельный профиль WebView2 и общие между собой файлы cookie. KASE не добавляет эти адреса в историю, наборы и списки закрытых страниц. Загрузки, заметки и сохранённые вручную закладки остаются на устройстве.')),
   el('p',tr('«Только HTTPS» останавливает новые переходы на HTTP-страницы. Уже загруженные страницы остаются открытыми. Камера и микрофон доступны с разрешения на HTTPS-сайтах вне максимального режима. Геолокация заблокирована.')),
   el('p',tr('История только в памяти приостанавливает восстановление вкладок. После отключения режима история в памяти очищается, а открытые обычные вкладки снова сохраняются, если включено восстановление.')),
   el('p',tr('Для возврата вкладок до 12 адресов хранятся в памяти до выхода. Отключение этой функции сразу очищает список.'))
  );
- dialog(tr('Приватность'),[hero,start,el('p',tr('В режиме инкогнито ARKION не сохраняет историю посещений. Сайты по-прежнему видят твой IP-адрес.'),'fine'),group(level),
+ dialog(tr('Приватность'),[hero,start,el('p',tr('В режиме инкогнито KASE не сохраняет историю посещений. Сайты по-прежнему видят твой IP-адрес.'),'fine'),group(level),
   el('p',tr('Проверку репутации сайтов и файлов выполняет SmartScreen, если он доступен и включён в Windows. Фоновые загрузки запрещены.')+
    (protection==='0'?'':' '+tr(protection==='1'?'Фильтр блокирует ряд трекеров и проверяет расширение и заявленный тип загрузки. Это не антивирус.':'Только HTTPS и фильтр трекеров. Загрузки, новые окна сайтов и мини-плеер отключены.')),'fine'),controls,
-  item('recent',tr('История ARKION'),historyPanel,logOn?tr('Включена'):tr('Выключена')),explain,clear],true)
+  item('recent',tr('История KASE'),historyPanel,logOn?tr('Включена'):tr('Выключена')),explain,clear],true)
 }
 function toggleMute(t){
  if(t.url&&t.audioSupported!==false)send('mute',t.id,t.muted?0:1);
@@ -1961,6 +2064,7 @@ function toggleMute(t){
 function pin(t){
  t.pinned=!t.pinned;tabs=tabs.filter(v=>v!==t);
  const first=tabs.findIndex(v=>!v.pinned);tabs.splice(first<0?tabs.length:first,0,t);
+ send('pin',t.id,t.pinned?1:0);
  modal.close();renderTabs()
 }
 function duplicate(t){
@@ -1985,7 +2089,8 @@ function tabTools(t){
  rows.push(item('pin',t.pinned?tr('Открепить'):tr('Закрепить'),()=>pin(t)),item('copy',tr('Дублировать'),()=>duplicate(t)));
  if(t.url){
    if(t.audioSupported!==false)rows.push(item(t.muted?'sound':'mute',t.muted?tr('Включить звук'):tr('Выключить звук'),()=>{toggleMute(t);modal.close()},t===current?'Ctrl+M':''));
-   if(!temporary(t))rows.push(item('book',isQueued(t)?tr('Убрать из списка чтения'):tr('Читать позже'),()=>{toggleReading(t);modal.close()}))
+   if(!temporary(t))rows.push(item('book',isQueued(t)?tr('Убрать из списка чтения'):tr('Читать позже'),()=>{toggleReading(t);modal.close()}));
+   if(!t.discarded)rows.push(item('pause',t3('Scarica dalla memoria','Unload tab','Выгрузить из памяти'),()=>{modal.close();send('discard',t.id)}))
  }
  const right=tabs.slice(tabs.indexOf(t)+1).filter(u=>!u.pinned),other=tabs.filter(u=>u!==t&&!u.pinned);
  if(right.length)rows.push(item('next',tr('Закрыть справа'),()=>closeSeveral(right),String(right.length)));
@@ -2110,7 +2215,7 @@ function connectionDialog(t){
     items.push(el('p',hostname(t.url)+' · WebView2 '+reason),el('p',why));
  }
  if(yt){
-   items.push(el('p',t.compat?tr('В этой вкладке используется отдельный профиль. Можно сравнить результат в обычной вкладке или в другом браузере.'):tr('В отдельной вкладке ARKION попробует загрузить YouTube через HTTPS по TCP, без файлов cookie основного профиля. Проверка сертификатов останется включённой.')));
+   items.push(el('p',t.compat?tr('В этой вкладке используется отдельный профиль. Можно сравнить результат в обычной вкладке или в другом браузере.'):tr('В отдельной вкладке KASE попробует загрузить YouTube через HTTPS по TCP, без файлов cookie основного профиля. Проверка сертификатов останется включённой.')));
    const target=t.url;
    if(!(reason>=1&&reason<=5)){
      items.push(button(t.compat?tr('Открыть в обычной вкладке'):tr('Повторить через TCP'),()=>{
@@ -2220,6 +2325,36 @@ function handleKaseMessage(msg){
    }
    if(typeof msg.isDefaultBrowser==='boolean')isDefaultBrowser=msg.isDefaultBrowser;
    if(typeof msg.defaultState==='string'){lastDefaultState=msg.defaultState;defaultResult(msg.defaultState)}
+   if(msg.config&&typeof msg.config==='object'){
+     if(typeof msg.config.fps==='string')setFpsMode(msg.config.fps,false);
+     if(typeof msg.config.discardMins==='number'&&[0,5,10,30].includes(msg.config.discardMins)){
+       discardMins=msg.config.discardMins;
+       save('discardMins',discardMins);
+       const sel=$('memoryMode');if(sel)sel.value=String(discardMins)
+     }
+   }
+   return
+ }
+ if(op==='config-sync'){
+   if(typeof msg.fps==='string'&&msg.fps!==fpsMode)setFpsMode(msg.fps,false);
+   if(typeof msg.discardMins==='number'&&[0,5,10,30].includes(msg.discardMins)){
+     discardMins=msg.discardMins;
+     save('discardMins',discardMins);
+     const sel=$('memoryMode');if(sel)sel.value=String(discardMins)
+   }
+   return
+ }
+ if(op==='tab-discarded'){
+   const dt=tabs.find(t=>t.id===+msg.id);
+   if(!dt)return;
+   dt.discarded=true;dt.lazy=true;dt.loading=false;dt.restoring=false;dt.back=false;dt.next=false;
+   if(dt===current){
+     const alt=tabs.find(t=>t!==dt&&!t.url&&!t.updates)||tabs.find(t=>t!==dt&&!t.discarded);
+     if(alt){current=alt;showTab()}
+     else{add()}
+   }else{
+     renderTabs()
+   }
    return
  }
  if(op==='custom-bg-state'){
@@ -2266,19 +2401,23 @@ function handleKaseMessage(msg){
  if(op==='cleared'){
    if(!clearing)return;
    if(msg.status!=='ok'){
-     clearing=false;
+     clearing=false;preservedBeforeClear=null;
      for(const t of tabs){
        if(t.id===lastNormal)lastNormal=id+1;
        Object.assign(t,{media:0,mediaOrigin:'',id:++id,loading:false,restoring:false,lazy:!!t.url,back:false,next:false,issue:null,zoom:100,muted:false})
      }
-     showTab();openPanel(tr('Очистка не завершена'),el('p',tr('WebView2 не подтвердил удаление данных. История ARKION и список вкладок сохранены. Повтори попытку после перезапуска.')));return
+     showTab();openPanel(tr('Очистка не завершена'),el('p',tr('WebView2 не подтвердил удаление данных. История KASE и список вкладок сохранены. Повтори попытку после перезапуска.')));return
+   }
+   if(preservedBeforeClear){
+     try{for(const [k,v] of Object.entries(preservedBeforeClear))if(v!==null)localStorage.setItem(k,v)}catch{}
+     preservedBeforeClear=null;
    }
    rules=[];save('devices',[]);clearing=false;tabs=[];closed=[];visits=[];searches=[];save('searches',[]);save('visits',visits);lastSaved='';save('lastSession',null);add();
    openPanel(tr('Данные сайтов'),el('p',tr('Данные удалены.')));return
  }
  if(clearing)return;
  if(op==='error'){const t=tabs.find(t=>t.id===+msg.id);if(!t)return;t.loading=false;if(t!==current||modal.open||document.activeElement===$('address')){renderTabs();return}render();openPanel(tr('Не удалось открыть сайт'),el('p',tr('Проверь адрес и подключение к интернету.')),button(tr('На главную'),home));return}
- if(op==='maintenance-error'){openPanel(tr('Не удалось открыть список приложений'),el('p',tr('Выбери ARKION в списке установленных приложений. Для обновления используй проверенный установщик.')));return}
+ if(op==='maintenance-error'){openPanel(tr('Не удалось открыть список приложений'),el('p',tr('Выбери KASE в списке установленных приложений. Для обновления используй проверенный установщик.')));return}
  if(op==='external-error'){openPanel(tr('Не удалось открыть YouTube'),el('p',tr('Проверь, выбран ли браузер по умолчанию в Windows.')));return}
  if(op==='popup'){const u=toURL(msg.url||'',false),owner=tabs.find(t=>t.id===+msg.id);if(protection!=='2'&&owner===current&&owner&&u&&!modal.open&&add(!!owner.privateTab,false,!!owner.compat)){navigate(u)}return}
  const tab=tabs.find(t=>t.id===+msg.id);if(!tab)return;
@@ -2347,7 +2486,7 @@ for(const k of ['min','max','exit'])$(k).addEventListener('mousedown',()=>{if(ow
 $('tabs').onwheel=e=>{if(e.deltaY){e.preventDefault();$('tabs').scrollLeft+=e.deltaY}};
 $('versionTab').onclick=showUpdates;
 $('manageApp').onclick=()=>openPanel(tr('Открыть настройки Windows?'),
- el('p',tr('Выбери ARKION в списке установленных приложений. Для обновления используй проверенный установщик.')),
+ el('p',tr('Выбери KASE в списке установленных приложений. Для обновления используй проверенный установщик.')),
  button(tr('Открыть список приложений'),()=>{modal.close();send('maintenance')},'action primary'),
  button(tr('Отмена'),()=>modal.close()));
 $('playBlink').onclick=()=>window.releasePreview?.(true);
@@ -2393,7 +2532,9 @@ if(blockScripts)send('scripts-block');
 send('memory-'+savingMode);send('tray-'+language);
 send(trayOn?'tray-on':'tray-off');
 if(!mini)send('mini-off');
-document.addEventListener('visibilitychange',clock);
+document.addEventListener('visibilitychange',()=>{clock();updateMotion()});
+window.addEventListener('blur',()=>{if(!current?.url&&!current?.updates){winFocused=false;document.documentElement.dataset.winActive='0';updateMotion();clock()}});
+window.addEventListener('focus',()=>{winFocused=true;document.documentElement.dataset.winActive=(!winOccluded&&winFocused)?'1':'0';updateMotion();clock()});
 appearance();resume();engineState();renderQuick();
 if(cleanupFailure)notify(tr('Не удалось очистить сохранённую сессию'));
 send('ready');

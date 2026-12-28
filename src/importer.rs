@@ -669,6 +669,16 @@ fn read_chromium_session_tabs(dir: &Path) -> (Vec<ImportedEntry>, bool) {
     (Vec::new(), skipped_locked)
 }
 
+fn read_i32_le(data: &[u8], off: usize) -> Option<i32> {
+    let bytes: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+    Some(i32::from_le_bytes(bytes))
+}
+
+fn read_u32_le(data: &[u8], off: usize) -> Option<u32> {
+    let bytes: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
 fn parse_snss_open_tabs(raw: &[u8]) -> Vec<ImportedEntry> {
     if raw.len() < 12 || &raw[0..4] != b"SNSS" {
         return Vec::new();
@@ -694,22 +704,26 @@ fn parse_snss_open_tabs(raw: &[u8]) -> Vec<ImportedEntry> {
         match cmd_id {
             // kCommandSetTabWindow (0): window_id, tab_id
             0 if payload.len() >= 8 => {
-                let wid = i32::from_le_bytes(payload[0..4].try_into().unwrap());
-                let tid = i32::from_le_bytes(payload[4..8].try_into().unwrap());
-                tab_win.insert(tid, wid);
+                if let (Some(wid), Some(tid)) = (read_i32_le(payload, 0), read_i32_le(payload, 4)) {
+                    tab_win.insert(tid, wid);
+                }
             }
             // kCommandUpdateTabNavigation (6 in Session_*, 1 in Tabs_*)
             6 | 1 if payload.len() >= 16 => {
-                let tid = i32::from_le_bytes(payload[4..8].try_into().unwrap());
-                let nidx = i32::from_le_bytes(payload[8..12].try_into().unwrap());
-                let ulen = u32::from_le_bytes(payload[12..16].try_into().unwrap()) as usize;
+                let (Some(tid), Some(nidx), Some(ulen_u32)) = (
+                    read_i32_le(payload, 4),
+                    read_i32_le(payload, 8),
+                    read_u32_le(payload, 12),
+                ) else {
+                    continue;
+                };
+                let ulen = ulen_u32 as usize;
                 if ulen > 0 && ulen <= 4096 && 16 + ulen <= payload.len() {
                     let url = String::from_utf8_lossy(&payload[16..16 + ulen]).into_owned();
                     let mut off = 16 + ((ulen + 3) & !3);
                     let mut title = String::new();
-                    if off + 4 <= payload.len() {
-                        let tchars =
-                            u32::from_le_bytes(payload[off..off + 4].try_into().unwrap()) as usize;
+                    if let Some(tchars_u32) = read_u32_le(payload, off) {
+                        let tchars = tchars_u32 as usize;
                         off += 4;
                         if tchars > 0 && tchars <= 1024 && off + tchars * 2 <= payload.len() {
                             let u16s: Vec<u16> = payload[off..off + tchars * 2]
@@ -727,19 +741,21 @@ fn parse_snss_open_tabs(raw: &[u8]) -> Vec<ImportedEntry> {
             }
             // kCommandSetSelectedNavigationIndex (7): tab_id, nav_index
             7 if payload.len() >= 8 => {
-                let tid = i32::from_le_bytes(payload[0..4].try_into().unwrap());
-                let idx = i32::from_le_bytes(payload[4..8].try_into().unwrap());
-                tab_idx.insert(tid, idx);
+                if let (Some(tid), Some(idx)) = (read_i32_le(payload, 0), read_i32_le(payload, 4)) {
+                    tab_idx.insert(tid, idx);
+                }
             }
             // kCommandTabClosed (16): tab_id
             16 if payload.len() >= 4 => {
-                let tid = i32::from_le_bytes(payload[0..4].try_into().unwrap());
-                closed_tabs.insert(tid);
+                if let Some(tid) = read_i32_le(payload, 0) {
+                    closed_tabs.insert(tid);
+                }
             }
             // kCommandWindowClosed (17): window_id
             17 if payload.len() >= 4 => {
-                let wid = i32::from_le_bytes(payload[0..4].try_into().unwrap());
-                closed_wins.insert(wid);
+                if let Some(wid) = read_i32_le(payload, 0) {
+                    closed_wins.insert(wid);
+                }
             }
             _ => {}
         }
@@ -874,11 +890,11 @@ mod win_sqlite {
                 macro_rules! sym {
                     ($s:literal, $t:ty) => {{
                         let p = GetProcAddress(module, concat!($s, "\0").as_ptr());
-                        if p.is_none() {
+                        let Some(ptr) = p else {
                             FreeLibrary(module);
                             return Err(format!("Simbolo SQLite mancante: {}", $s));
-                        }
-                        std::mem::transmute::<_, $t>(p.unwrap())
+                        };
+                        std::mem::transmute::<_, $t>(ptr)
                     }};
                 }
                 Ok(Self {

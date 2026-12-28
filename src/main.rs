@@ -1,18 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! KASE 0.5.0 — Host nativo in Rust (winit + wry / WebView2)
+//! KASE 0.5.1 — Host nativo in Rust (winit + wry / WebView2)
 //!
-//! - Icona e risorsa PE integrate (scudo nero/bianco `K`)
-//! - Finestra Windows 11 borderless con resize nativo, ombre, angoli e Snap Layouts
+//! - Icona e risorsa PE integrate (logo KASE #2E)
+//! - Job Object Win32 anti-zombie e clamp multi-monitor sicuro
+//! - Finestra Windows 11 borderless con ombre, angoli e Snap Layouts
 //! - Protocollo locale `kase://localhost/` con protezione path traversal canonicalizzata
 //! - IPC tipizzato in JSON (`serde_json`) con EventLoopProxy a latenza zero
+//! - Gestione memoria WebView2 (`MemoryUsageLevel::Low`, `TrySuspend`, Tab Discarding e trim debounced)
 //! - Solo HTTPS sincrono, SmartScreen attivo, permessi camera/microfono/geo nativi
 //! - Download nativi con scope incognito, blocco JS reale, fullscreen video HTML5
 //! - Mute nativo `IsMuted`, cronologia `CanGoBack`/`CanGoForward`, SPA `SourceChanged`
 //! - Nota protetta cifrata via Windows DPAPI, acceleratori tastiera globali
 
+mod config;
 mod importer;
 mod updater;
+mod win_util;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -26,9 +30,8 @@ use std::time::{Duration, Instant};
 use http::Response;
 use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, GetAvailableCoreWebView2BrowserVersionString,
-    ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2NavigationCompletedEventArgs2,
+    GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2Controller, ICoreWebView2Deferral,
+    ICoreWebView2Environment, ICoreWebView2NavigationCompletedEventArgs2,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
     ICoreWebView2PermissionRequestedEventHandler, ICoreWebView2Profile4, ICoreWebView2Profile7,
     ICoreWebView2_13, ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
@@ -41,7 +44,6 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, ContainsFullScreenElementChangedEventHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
     FocusChangedEventHandler, NavigationCompletedEventHandler, PermissionRequestedEventHandler,
     ProcessFailedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, SetPermissionStateCompletedHandler,
@@ -64,13 +66,7 @@ use wry::{
 const TOOLBAR_HEIGHT: f64 = 94.0;
 const MAX_IPC_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CUSTOM_BG_BYTES: usize = 2 * 1024 * 1024;
-const BROWSER_ARGS_BASE: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update --disable-domain-reliability --disable-sync";
-
-static PREWARM_GEN: AtomicU64 = AtomicU64::new(1);
-
-thread_local! {
-    static PREWARMED_MAIN_ENV: RefCell<Option<ICoreWebView2Environment>> = const { RefCell::new(None) };
-}
+const BROWSER_ARGS_BASE: &str = "--process-per-site --renderer-process-limit=6 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --disable-metrics --disable-metrics-reporting --no-pings";
 
 #[derive(Debug)]
 enum IpcEvent {
@@ -135,6 +131,7 @@ struct TabView {
     title: String,
     private: bool,
     compat_tcp: bool,
+    pinned: bool,
     zoom: f64,
     muted: bool,
     busy: bool,
@@ -161,6 +158,8 @@ struct KaseApp {
     overlay_perm_got_focus: bool,
     overlay_mode_atomic: Arc<AtomicU8>,
     overlay_ready: bool,
+    overlay_suspended: bool,
+    overlay_suspend_pending: bool,
     overlay_pending: Option<Value>,
     overlay_size: (u32, u32),
     overlay_anchor: Option<(i32, i32, u32)>,
@@ -180,6 +179,9 @@ struct KaseApp {
     block_scripts: bool,
     memory_mode: u8, // 0 = off, 1 = 5 min, 2 = 1 min
     mem_tick_enabled: Arc<AtomicBool>,
+    trim_gen: Arc<AtomicU64>,
+    last_normal_rect: Option<(i32, i32, u32, u32)>,
+    app_config: config::AppConfig,
     ui_dir: PathBuf,
     data_root: PathBuf,
     extensions_dir: PathBuf,
@@ -187,9 +189,7 @@ struct KaseApp {
     browser_args_tcp: String,
     extensions_loaded: bool,
     normal_env: Option<ICoreWebView2Environment>,
-    chrome_ctx: Option<WebContext>,
     normal_ctx: Option<WebContext>,
-    private_ctx: Option<WebContext>,
     compat_ctx: Option<WebContext>,
     proxy: EventLoopProxy<IpcEvent>,
     perm_seq: Arc<AtomicU64>,
@@ -224,19 +224,11 @@ impl KaseApp {
         let extensions_dir = data_root.join("Extensions");
         let _ = fs::create_dir_all(&data_root);
         let _ = fs::create_dir_all(&extensions_dir);
+        let app_config = config::load_config(&data_root);
+        notify_shell_on_version_change(&data_root);
         // Pulizia residui di sessioni temporanee precedenti prima di inizializzare WebView2.
         let _ = fs::remove_dir_all(data_root.join("Private"));
         let _ = fs::remove_dir_all(data_root.join("CompatTcp"));
-
-        // Profilo UI Chrome dedicato in %LOCALAPPDATA%\KASE.Web\Chrome (funziona anche in Program Files).
-        // Migra una tantum l'eventuale profilo legacy <exe_dir>\KASE.exe.WebView2 per non perdere schede/dati.
-        let chrome_dir = data_root.join("Chrome");
-        if !chrome_dir.exists() {
-            let legacy = exe_dir.join("KASE.exe.WebView2");
-            if legacy.is_dir() {
-                let _ = copy_dir_simple(&legacy, &chrome_dir);
-            }
-        }
 
         // Timer leggero ogni 30s per mettere in risparmio memoria (WebView2 Low + TrySuspend) le schede inattive.
         let mem_tick_enabled = Arc::new(AtomicBool::new(true));
@@ -281,6 +273,8 @@ impl KaseApp {
             overlay_perm_got_focus: false,
             overlay_mode_atomic: Arc::new(AtomicU8::new(0)),
             overlay_ready: false,
+            overlay_suspended: false,
+            overlay_suspend_pending: false,
             overlay_pending: None,
             overlay_size: (380, 68),
             overlay_anchor: None,
@@ -300,14 +294,15 @@ impl KaseApp {
             block_scripts: false,
             memory_mode: 1,
             mem_tick_enabled,
+            trim_gen: Arc::new(AtomicU64::new(1)),
+            last_normal_rect: None,
+            app_config,
             ui_dir,
             browser_args_main,
             browser_args_tcp,
             extensions_loaded: false,
             normal_env: None,
-            chrome_ctx: Some(WebContext::new(Some(chrome_dir))),
             normal_ctx: Some(WebContext::new(Some(data_root.join("Main")))),
-            private_ctx: Some(WebContext::new(Some(data_root.join("Private")))),
             compat_ctx: Some(WebContext::new(Some(data_root.join("CompatTcp")))),
             extensions_dir,
             data_root,
@@ -405,6 +400,20 @@ impl KaseApp {
         }
     }
 
+    fn ensure_overlay_resumed(&mut self) {
+        self.overlay_suspend_pending = false;
+        if self.overlay_suspended {
+            if let Some(ov) = &self.overlay_webview {
+                unsafe {
+                    if let Ok(w3) = ov.webview().cast::<ICoreWebView2_3>() {
+                        let _ = w3.Resume();
+                    }
+                }
+            }
+            self.overlay_suspended = false;
+        }
+    }
+
     fn hide_overlay(&mut self) {
         let was_open = self.overlay_mode != 0;
         self.overlay_mode = 0;
@@ -425,6 +434,32 @@ impl KaseApp {
         }
         if let Some(ov_w) = &self.overlay_window {
             hide_window_native(ov_w);
+        }
+        if was_open && self.overlay_ready && !self.overlay_suspended && !self.overlay_suspend_pending {
+            if let Some(ov_wv) = &self.overlay_webview {
+                let p_sus = self.proxy.clone();
+                let initiated = unsafe {
+                    ov_wv
+                        .webview()
+                        .cast::<ICoreWebView2_3>()
+                        .and_then(|w3| {
+                            let h = TrySuspendCompletedHandler::create(Box::new(
+                                move |err, is_ok| {
+                                    let _ = p_sus.send_event(IpcEvent::Internal(json!({
+                                        "op": "__overlay_suspend_done",
+                                        "ok": err.is_ok() && is_ok
+                                    })));
+                                    Ok(())
+                                },
+                            ));
+                            w3.TrySuspend(&h)
+                        })
+                        .is_ok()
+                };
+                if initiated {
+                    self.overlay_suspend_pending = true;
+                }
+            }
         }
     }
 
@@ -455,6 +490,7 @@ impl KaseApp {
         if sz.width == 0 || sz.height == 0 || self.occluded || !self.last_sent_focused {
             return;
         }
+        self.ensure_overlay_resumed();
         self.overlay_mode = 1;
         self.overlay_perm_seq = None;
         self.overlay_perm_got_focus = false;
@@ -486,6 +522,7 @@ impl KaseApp {
         if sz.width == 0 || sz.height == 0 || self.occluded || !self.last_sent_focused {
             return;
         }
+        self.ensure_overlay_resumed();
         let was_suggest = self.overlay_mode == 3;
         let new_anchor = Some((left, top, width));
         let anchor_changed = self.overlay_anchor != new_anchor;
@@ -526,6 +563,7 @@ impl KaseApp {
             return;
         }
         let seq = payload.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+        self.ensure_overlay_resumed();
         self.overlay_mode = 2;
         self.overlay_perm_seq = Some(seq);
         self.overlay_perm_got_focus = false;
@@ -563,6 +601,9 @@ impl KaseApp {
         match cmd {
             "overlay-ready" => {
                 self.overlay_ready = true;
+                if self.overlay_mode != 0 {
+                    self.ensure_overlay_resumed();
+                }
                 let tone = self.overlay_tone.clone();
                 self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
                 if let Some(pending) = self.overlay_pending.take() {
@@ -648,6 +689,49 @@ impl KaseApp {
         }
     }
 
+    fn schedule_memory_trim(&self) {
+        let gen = self.trim_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(12));
+            let _ = proxy.send_event(IpcEvent::Internal(json!({
+                "op": "__trim_due",
+                "gen": gen
+            })));
+        });
+    }
+
+    fn cancel_memory_trim(&self) {
+        self.trim_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn has_active_download_for(&self, tab_id: Option<u64>) -> bool {
+        let Ok(list) = self.downloads.lock() else {
+            return false;
+        };
+        list.iter().any(|x| {
+            x.state == 0
+                && match tab_id {
+                    Some(tid) => x.scope == 0 || x.scope == tid,
+                    None => true,
+                }
+        })
+    }
+
+    fn is_tab_playing_audio(tab: &TabView) -> bool {
+        unsafe {
+            tab.webview
+                .webview()
+                .cast::<ICoreWebView2_8>()
+                .and_then(|w8| {
+                    let mut playing = windows::core::BOOL(0);
+                    w8.IsDocumentPlayingAudio(&mut playing)?;
+                    Ok(playing.as_bool())
+                })
+                .unwrap_or(false)
+        }
+    }
+
     fn update_layout(&mut self, mark_inactive_dirty: bool) {
         let Some(window) = &self.window else {
             return;
@@ -662,6 +746,9 @@ impl KaseApp {
                 if let Some(tab) = self.tabs.get_mut(&self.active_tab) {
                     tab.last_active = Instant::now();
                 }
+                self.schedule_memory_trim();
+            } else if self.last_sent_focused {
+                self.cancel_memory_trim();
             }
         }
         if let Some(chrome) = &self.chrome {
@@ -738,6 +825,50 @@ impl KaseApp {
         }
         if self.overlay_mode != 0 {
             self.position_overlay(false);
+        }
+    }
+
+    fn is_app_foreground(&self) -> bool {
+        self.window
+            .as_ref()
+            .map(is_window_foreground)
+            .unwrap_or(false)
+            || self
+                .overlay_window
+                .as_ref()
+                .map(is_window_foreground)
+                .unwrap_or(false)
+    }
+
+    fn sync_foreground_focus(&mut self) {
+        let app_focused = self.is_app_foreground();
+        let became_focused = app_focused && !self.last_sent_focused;
+        if app_focused != self.last_sent_focused {
+            self.last_sent_focused = app_focused;
+            self.send_json(json!({ "op": "window-focused", "focused": app_focused }));
+            if !app_focused {
+                self.schedule_memory_trim();
+                if self.overlay_mode == 3 {
+                    self.hide_overlay();
+                    self.send_json(json!({ "op": "overlay-suggest-close" }));
+                }
+            } else if !self.last_sent_occluded {
+                self.cancel_memory_trim();
+            }
+        }
+        if became_focused && self.ui_ready {
+            let (state, is_def) = default_browser_state();
+            let autostart = get_autostart_enabled();
+            self.send_json(json!({
+                "op": "default-status",
+                "state": state,
+                "isDefaultBrowser": is_def
+            }));
+            self.send_json(json!({
+                "op": "autostart-state",
+                "enabled": autostart,
+                "ok": true
+            }));
         }
     }
 
@@ -920,13 +1051,6 @@ impl KaseApp {
         if self.window.is_none() {
             return;
         }
-        // Recupera l'environment pre-riscaldato se pronto (elimina 400-1200ms di cold-start).
-        if self.normal_env.is_none() {
-            let warm = PREWARMED_MAIN_ENV.with(|c| c.borrow_mut().take());
-            if warm.is_some() {
-                self.normal_env = warm;
-            }
-        }
         let bounds = self.tab_bounds();
         let proxy_title = self.proxy.clone();
         let proxy_nav = self.proxy.clone();
@@ -946,15 +1070,15 @@ impl KaseApp {
         let Some(window) = self.window.as_ref() else {
             return;
         };
-        let reuse_env = if !compat_tcp && !private {
+        // Condivide lo stesso ICoreWebView2Environment (Main) per schede normali e private (SetIsInPrivateModeEnabled),
+        // così esiste un solo WebView2 Manager e zero processi duplicati.
+        let reuse_env = if !compat_tcp {
             self.normal_env.clone()
         } else {
             None
         };
         let ctx = if compat_tcp {
             self.compat_ctx.as_mut()
-        } else if private {
-            self.private_ctx.as_mut()
         } else {
             self.normal_ctx.as_mut()
         };
@@ -1147,6 +1271,7 @@ impl KaseApp {
                         title: String::new(),
                         private,
                         compat_tcp,
+                        pinned: false,
                         zoom: 1.0,
                         muted: false,
                         busy: true,
@@ -1292,13 +1417,31 @@ impl KaseApp {
     }
 
     fn wipe_temp_profiles(&mut self) {
-        self.private_ctx = None;
         self.compat_ctx = None;
         let _ = fs::remove_dir_all(self.data_root.join("Private"));
         let _ = fs::remove_dir_all(self.data_root.join("CompatTcp"));
     }
 
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            let maximized = w.is_maximized();
+            let (x, y, width, height) = if let Some(r) = self.last_normal_rect {
+                r
+            } else {
+                let pos = w.outer_position().unwrap_or(PhysicalPosition::new(100, 80));
+                let sz = w.inner_size();
+                (pos.x, pos.y, sz.width.max(640), sz.height.max(480))
+            };
+            let st = win_util::clamp_window_state(win_util::WindowState {
+                x,
+                y,
+                width,
+                height,
+                maximized,
+            });
+            let _ = win_util::save_window_state(&self.data_root, &st);
+        }
+        self.cancel_memory_trim();
         self.hide_overlay();
         self.overlay_webview = None;
         self.overlay_window = None;
@@ -1405,6 +1548,55 @@ impl KaseApp {
                     self.active_tab = 0;
                 }
                 self.update_layout(false);
+            }
+            "discard" => {
+                let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if id > 0 {
+                    if self.fullscreen_tab == Some(id) {
+                        self.exit_fullscreen_if_active();
+                    }
+                    if self.active_tab == id && self.overlay_mode == 2 {
+                        self.dismiss_overlay_perm(false);
+                    }
+                    drain_pending_perms(Some(id));
+                    self.tabs.remove(&id);
+                    if self.active_tab == id {
+                        self.active_tab = 0;
+                    }
+                    self.update_layout(false);
+                    self.send_json(json!({ "op": "tab-discarded", "id": id }));
+                }
+            }
+            "pin" => {
+                let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                let pinned = v.get("pinned").and_then(|x| x.as_u64()).unwrap_or(0) == 1;
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    tab.pinned = pinned;
+                }
+            }
+            "config-fps" => {
+                let raw_fps = v.get("fps").and_then(|x| x.as_str()).unwrap_or("30");
+                let fps = config::normalize_fps(raw_fps);
+                self.app_config.fps = fps.clone();
+                let _ = config::save_config(&self.data_root, &self.app_config);
+                self.send_json(json!({
+                    "op": "config-sync",
+                    "fps": fps,
+                    "discardMins": self.app_config.discard_mins
+                }));
+            }
+            "config-discard" => {
+                let raw_mins = v.get("mins").and_then(|x| x.as_u64()).unwrap_or(10) as u32;
+                let mins = config::normalize_discard_mins(raw_mins);
+                self.app_config.discard_mins = mins;
+                let _ = config::save_config(&self.data_root, &self.app_config);
+                self.mem_tick_enabled
+                    .store(self.memory_mode != 0 || mins > 0, Ordering::Relaxed);
+                self.send_json(json!({
+                    "op": "config-sync",
+                    "fps": self.app_config.fps,
+                    "discardMins": mins
+                }));
             }
             "back" => {
                 let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -1540,25 +1732,22 @@ impl KaseApp {
                 for tab in self.tabs.values() {
                     let _ = tab.webview.clear_all_browsing_data();
                 }
+                if let Some(chrome) = &self.chrome {
+                    let _ = chrome.clear_all_browsing_data();
+                }
                 self.tabs.clear();
                 self.active_tab = 0;
-                self.normal_env = None;
-                self.extensions_loaded = false;
-                PREWARM_GEN.fetch_add(1, Ordering::AcqRel);
-                PREWARMED_MAIN_ENV.with(|c| *c.borrow_mut() = None);
                 self.fav_mem
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
-                self.normal_ctx = None;
-                self.private_ctx = None;
                 self.compat_ctx = None;
 
                 let data_root = self.data_root.clone();
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     let mut ok = true;
-                    for dir in ["Main", "Private", "CompatTcp", "Favicons"] {
+                    for dir in ["Private", "CompatTcp", "Favicons"] {
                         let p = data_root.join(dir);
                         if !p.exists() {
                             continue;
@@ -2041,6 +2230,7 @@ impl KaseApp {
             }
             "ready" => {
                 self.ui_ready = true;
+                let _ = fs::remove_file(self.data_root.join("ui_migrated_ls.json"));
                 let has_custom_bg = self
                     .custom_bg_mem
                     .lock()
@@ -2054,7 +2244,11 @@ impl KaseApp {
                     "hasCustomBg": has_custom_bg,
                     "autostart": autostart,
                     "isDefaultBrowser": is_default,
-                    "defaultState": default_state
+                    "defaultState": default_state,
+                    "config": {
+                        "fps": self.app_config.fps,
+                        "discardMins": self.app_config.discard_mins
+                    }
                 }));
                 let pending: Vec<String> = self.pending_launch_urls.drain(..).collect();
                 for u in pending {
@@ -2081,7 +2275,8 @@ impl KaseApp {
             }
             "memory-0" => {
                 self.memory_mode = 0;
-                self.mem_tick_enabled.store(false, Ordering::Relaxed);
+                self.mem_tick_enabled
+                    .store(self.app_config.discard_mins > 0, Ordering::Relaxed);
                 for tab in self.tabs.values_mut() {
                     tab.suspend_pending = false;
                     if tab.suspended {
@@ -2144,15 +2339,88 @@ impl KaseApp {
                     }
                 }
             }
+            "__trim_due" => {
+                let gen = v.get("gen").and_then(|x| x.as_u64()).unwrap_or(0);
+                if gen != self.trim_gen.load(Ordering::Acquire) {
+                    return;
+                }
+                if self.last_sent_focused && !self.last_sent_occluded {
+                    return;
+                }
+                if self.has_active_download_for(None) {
+                    return;
+                }
+                if self.tabs.values().any(Self::is_tab_playing_audio) {
+                    return;
+                }
+                std::thread::spawn(|| {
+                    win_util::trim_working_set_safe();
+                });
+            }
+            "__overlay_suspend_done" => {
+                let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                self.overlay_suspend_pending = false;
+                if ok {
+                    if self.overlay_mode != 0 {
+                        if let Some(ov) = &self.overlay_webview {
+                            unsafe {
+                                if let Ok(w3) = ov.webview().cast::<ICoreWebView2_3>() {
+                                    let _ = w3.Resume();
+                                }
+                            }
+                        }
+                        self.overlay_suspended = false;
+                    } else {
+                        self.overlay_suspended = true;
+                    }
+                }
+            }
             "__mem_tick" => {
+                let now = Instant::now();
+                let active = self.active_tab;
+                let occluded = self.last_sent_occluded;
+                let discard_secs: Option<u64> = if self.app_config.discard_mins > 0 {
+                    Some(self.app_config.discard_mins as u64 * 60)
+                } else {
+                    None
+                };
+
+                // Fase A: Tab Discarding (distrugge il controller WebView2 liberando 90-95% della RAM).
+                if let Some(d_secs) = discard_secs {
+                    let to_discard: Vec<u64> = self
+                        .tabs
+                        .iter()
+                        .filter(|(&tid, tab)| {
+                            tid != active
+                                && !tab.visible
+                                && !tab.pinned
+                                && !tab.busy
+                                && !tab.has_media_grant
+                                && now.duration_since(tab.last_active).as_secs() >= d_secs
+                                && !self.has_active_download_for(Some(tid))
+                                && !Self::is_tab_playing_audio(tab)
+                        })
+                        .map(|(&tid, _)| tid)
+                        .collect();
+                    for tid in to_discard {
+                        drain_pending_perms(Some(tid));
+                        self.tabs.remove(&tid);
+                        self.send_json(json!({ "op": "tab-discarded", "id": tid }));
+                    }
+                }
+
+                // Fase B: Soft low-memory + TrySuspend sulle schede inattive rimanenti.
                 let threshold_secs: u64 = match self.memory_mode {
                     2 => 60,
                     1 => 300,
                     _ => return,
                 };
-                let now = Instant::now();
-                let active = self.active_tab;
-                let occluded = self.last_sent_occluded;
+                let active_dl_any: Vec<u64> = self
+                    .tabs
+                    .keys()
+                    .copied()
+                    .filter(|&tid| self.has_active_download_for(Some(tid)))
+                    .collect();
                 let proxy = self.proxy.clone();
                 for (&id, tab) in &mut self.tabs {
                     if tab.visible
@@ -2162,6 +2430,7 @@ impl KaseApp {
                         || tab.suspend_pending
                         || tab.busy
                         || tab.has_media_grant
+                        || active_dl_any.contains(&id)
                     {
                         continue;
                     }
@@ -2170,18 +2439,7 @@ impl KaseApp {
                         continue;
                     }
                     // Esclude le schede con audio in riproduzione (YouTube/musica in background).
-                    let playing_audio = unsafe {
-                        tab.webview
-                            .webview()
-                            .cast::<ICoreWebView2_8>()
-                            .and_then(|w8| {
-                                let mut playing = windows::core::BOOL(0);
-                                w8.IsDocumentPlayingAudio(&mut playing)?;
-                                Ok(playing.as_bool())
-                            })
-                            .unwrap_or(false)
-                    };
-                    if playing_audio {
+                    if Self::is_tab_playing_audio(tab) {
                         continue;
                     }
                     if tab.webview.set_memory_usage_level(MemoryUsageLevel::Low).is_ok() {
@@ -2266,8 +2524,6 @@ impl KaseApp {
             }
             "__clear_done" => {
                 let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-                self.normal_ctx = Some(WebContext::new(Some(self.data_root.join("Main"))));
-                self.private_ctx = Some(WebContext::new(Some(self.data_root.join("Private"))));
                 self.compat_ctx = Some(WebContext::new(Some(self.data_root.join("CompatTcp"))));
                 self.send_json(json!({ "op": "cleared", "status": if ok { "ok" } else { "err" } }));
             }
@@ -2359,6 +2615,8 @@ impl KaseApp {
                     self.hide_overlay();
                 }
                 self.overlay_ready = false;
+                self.overlay_suspended = false;
+                self.overlay_suspend_pending = false;
                 if let Some(ov) = &self.overlay_webview {
                     let _ = ov.load_url("kase://localhost/overlay.html");
                 }
@@ -2438,7 +2696,11 @@ impl KaseApp {
                     self.exit_fullscreen_if_active();
                 }
             }
+            "__check_fg" => {
+                self.sync_foreground_focus();
+            }
             "__tab_got_focus" => {
+                self.sync_foreground_focus();
                 if self.overlay_shown_at.elapsed() < Duration::from_millis(80) {
                     return;
                 }
@@ -2518,11 +2780,20 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         if self.window.is_some() {
             return;
         }
+        let saved_state = win_util::load_window_state(&self.data_root)
+            .map(win_util::clamp_window_state);
         let mut attrs = Window::default_attributes()
             .with_title("KASE")
             .with_decorations(false)
-            .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(640.0, 480.0));
+        if let Some(st) = saved_state {
+            attrs = attrs
+                .with_inner_size(PhysicalSize::new(st.width, st.height))
+                .with_position(PhysicalPosition::new(st.x, st.y))
+                .with_maximized(st.maximized);
+        } else {
+            attrs = attrs.with_inner_size(LogicalSize::new(1280.0, 800.0));
+        }
         #[cfg(target_os = "windows")]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -2549,9 +2820,20 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
             attrs = attrs.with_window_icon(Some(ic));
         }
 
-        let window = event_loop
-            .create_window(attrs)
-            .expect("impossibile creare la finestra KASE");
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => w,
+            Err(e) => {
+                win_util::show_error_dialog(
+                    "KASE — Errore finestra",
+                    &format!("Impossibile creare la finestra principale di KASE:\n{e}"),
+                );
+                event_loop.exit();
+                return;
+            }
+        };
+        if let Some(st) = saved_state {
+            self.last_normal_rect = Some((st.x, st.y, st.width, st.height));
+        }
 
         apply_native_win11_frame(&window);
 
@@ -2568,19 +2850,29 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         let size = window.inner_size();
 
         let proxy_chrome_crash = self.proxy.clone();
+        let proxy_chrome_fg = self.proxy.clone();
         let chrome_args = self.browser_args_main.clone();
-        let chrome_builder = match self.chrome_ctx.as_mut() {
+        let migrated_ls = migrate_legacy_chrome_localstorage(&window, &self.data_root);
+        let chrome_builder = match self.normal_ctx.as_mut() {
             Some(ctx) => WebViewBuilder::new_with_web_context(ctx),
             None => WebViewBuilder::new(),
         };
-        let chrome = chrome_builder
+        let mut chrome_builder = chrome_builder
             .with_bounds(Rect {
                 position: LogicalPosition::new(0.0, 0.0).into(),
                 size: PhysicalSize::new(size.width, size.height).into(),
             })
             .with_background_color((2, 2, 4, 255))
             .with_additional_browser_args(&chrome_args)
-            .with_browser_accelerator_keys(false)
+            .with_browser_extensions_enabled(true)
+            .with_browser_accelerator_keys(false);
+        if let Some(ls_json) = migrated_ls {
+            let init_js = format!(
+                "(function(){{try{{const d={ls_json};for(const k in d){{if(Object.prototype.hasOwnProperty.call(d,k)&&localStorage.getItem(k)===null&&d[k]!==null)localStorage.setItem(k,String(d[k]));}}}}catch{{}}}})();"
+            );
+            chrome_builder = chrome_builder.with_initialization_script(&init_js);
+        }
+        let chrome = chrome_builder
             .with_asynchronous_custom_protocol("kase".into(), move |_id, req, responder| {
                 let raw_path = req.uri().path();
                 if raw_path == "/custom-bg" {
@@ -2794,8 +3086,21 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 }
             })
             .with_url("kase://localhost/index.html")
-            .build_as_child(&window)
-            .expect("impossibile creare il WebView2 dell'interfaccia KASE");
+            .build_as_child(&window);
+        let chrome = match chrome {
+            Ok(c) => c,
+            Err(e) => {
+                win_util::show_error_dialog(
+                    "KASE — Errore WebView2",
+                    &format!(
+                        "Impossibile inizializzare Microsoft Edge WebView2 Runtime:\n{e}\n\nVerifica che WebView2 Runtime sia installato correttamente."
+                    ),
+                );
+                event_loop.exit();
+                return;
+            }
+        };
+        let _ = chrome.set_memory_usage_level(MemoryUsageLevel::Low);
 
         // Acceleratori tastiera anche quando ha il focus l'interfaccia chrome.
         attach_accelerator_handler(
@@ -2804,6 +3109,23 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
             true,
             self.overlay_mode_atomic.clone(),
         );
+
+        // Monitoraggio focus reale su child HWND chrome: garantisce 0% GPU appena un'altra app va in primo piano.
+        let mut chrome_fg_tok = 0i64;
+        let p_c_got = proxy_chrome_fg.clone();
+        let chrome_got_h = FocusChangedEventHandler::create(Box::new(move |_sender, _args| {
+            let _ = p_c_got.send_event(IpcEvent::Internal(json!({ "op": "__check_fg" })));
+            Ok(())
+        }));
+        let p_c_lost = proxy_chrome_fg;
+        let chrome_lost_h = FocusChangedEventHandler::create(Box::new(move |_sender, _args| {
+            let _ = p_c_lost.send_event(IpcEvent::Internal(json!({ "op": "__check_fg" })));
+            Ok(())
+        }));
+        unsafe {
+            let _ = chrome.controller().add_GotFocus(&chrome_got_h, &mut chrome_fg_tok);
+            let _ = chrome.controller().add_LostFocus(&chrome_lost_h, &mut chrome_fg_tok);
+        }
 
         // Recovery automatico se il processo renderer dell'UI chrome crasha.
         let mut chrome_crash_token = 0i64;
@@ -2830,13 +3152,11 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 .add_ProcessFailed(&chrome_crash_h, &mut chrome_crash_token);
         }
 
-        // Finestra overlay nativa owned dalla finestra principale (riusa chrome.environment(), 0% CPU/GPU a riposo).
-        let chrome_env = chrome.environment();
+        // Unico ambiente WebView2 condiviso (`Main`) per chrome, overlay e schede (1 solo WebView2 Manager).
+        let shared_env = chrome.environment();
+        self.normal_env = Some(shared_env.clone());
         let (overlay_window, overlay_webview) =
-            self.create_overlay_surface(event_loop, &window, &canon_ui_ov, chrome_env);
-
-        // Pre-riscalda in modo asincrono l'environment WebView2 del profilo Main (elimina il cold-start sulla 1ª ricerca/scheda).
-        prewarm_main_env(&self.data_root.join("Main"), &self.browser_args_main);
+            self.create_overlay_surface(event_loop, &window, &canon_ui_ov, shared_env);
 
         self.last_chrome_size = size;
         self.chrome_visible = true;
@@ -2889,6 +3209,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                     if self.overlay_mode == 2 {
                         self.overlay_perm_got_focus = true;
                     }
+                    self.sync_foreground_focus();
                 }
                 WindowEvent::Focused(false) => {
                     if self.overlay_mode == 2
@@ -2897,6 +3218,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                     {
                         self.dismiss_overlay_perm(false);
                     }
+                    self.sync_foreground_focus();
                 }
                 WindowEvent::CloseRequested => {
                     if self.overlay_mode == 2 {
@@ -2914,14 +3236,26 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
             WindowEvent::CloseRequested => {
                 self.shutdown(event_loop);
             }
-            WindowEvent::Resized(_) => {
+            WindowEvent::Resized(sz) => {
+                if let Some(w) = &self.window {
+                    if !w.is_maximized() && sz.width >= 640 && sz.height >= 480 {
+                        let pos = w.outer_position().unwrap_or(PhysicalPosition::new(100, 80));
+                        self.last_normal_rect = Some((pos.x, pos.y, sz.width, sz.height));
+                    }
+                }
                 self.update_layout(true);
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.update_layout(true);
                 self.notify_position_changed();
             }
-            WindowEvent::Moved(_) => {
+            WindowEvent::Moved(pos) => {
+                if let Some(w) = &self.window {
+                    let sz = w.inner_size();
+                    if !w.is_maximized() && sz.width >= 640 && sz.height >= 480 {
+                        self.last_normal_rect = Some((pos.x, pos.y, sz.width, sz.height));
+                    }
+                }
                 self.notify_position_changed();
             }
             WindowEvent::Occluded(occ) => {
@@ -2929,39 +3263,8 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 self.update_layout(false);
             }
             WindowEvent::Focused(focused) => {
-                // Su Windows winit emette Focused(false) anche quando il focus passa a un child WebView2:
-                // controlliamo GetForegroundWindow() per sapere se KASE è davvero in background (es. altro gioco/app).
-                let app_focused = focused
-                    || self
-                        .window
-                        .as_ref()
-                        .map(is_window_foreground)
-                        .unwrap_or(false);
-                let became_focused = app_focused && !self.last_sent_focused;
-                if app_focused != self.last_sent_focused {
-                    self.last_sent_focused = app_focused;
-                    self.send_json(json!({ "op": "window-focused", "focused": app_focused }));
-                }
-                if became_focused && self.ui_ready {
-                    let (state, is_def) = default_browser_state();
-                    let autostart = get_autostart_enabled();
-                    self.send_json(json!({
-                        "op": "default-status",
-                        "state": state,
-                        "isDefaultBrowser": is_def
-                    }));
-                    self.send_json(json!({
-                        "op": "autostart-state",
-                        "enabled": autostart,
-                        "ok": true
-                    }));
-                }
-                if !app_focused {
-                    if self.overlay_mode == 3 {
-                        self.hide_overlay();
-                        self.send_json(json!({ "op": "overlay-suggest-close" }));
-                    }
-                } else if focused {
+                self.sync_foreground_focus();
+                if focused && self.last_sent_focused {
                     if self.overlay_mode == 2
                         && (self.overlay_perm_got_focus
                             || self.overlay_shown_at.elapsed() > Duration::from_millis(200))
@@ -3115,6 +3418,7 @@ impl KaseApp {
                         .webview()
                         .add_ProcessFailed(&ov_crash_h, &mut ov_crash_token);
                 }
+                let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
                 let _ = wv.set_visible(false);
                 (Some(ov_win), Some(wv))
             }
@@ -3257,8 +3561,14 @@ fn attach_webview2_handlers(
         let _ = p_focus.send_event(IpcEvent::Internal(json!({ "op": "__tab_got_focus" })));
         Ok(())
     }));
+    let p_lost = proxy.clone();
+    let lost_handler = FocusChangedEventHandler::create(Box::new(move |_sender, _args| {
+        let _ = p_lost.send_event(IpcEvent::Internal(json!({ "op": "__check_fg" })));
+        Ok(())
+    }));
     unsafe {
         let _ = ctrl.add_GotFocus(&focus_handler, &mut token);
+        let _ = ctrl.add_LostFocus(&lost_handler, &mut token);
     }
 
     // ZoomFactorChanged (sincronizza Ctrl+rotella e pinch-to-zoom con il badge #scale)
@@ -3729,69 +4039,64 @@ fn has_windows_manual_proxy() -> bool {
     false
 }
 
-#[cfg(target_os = "windows")]
-fn system_ui_locale() -> Option<String> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
-        fn LCIDToLocaleName(locale: u32, name: *mut u16, cch_name: i32, flags: u32) -> i32;
-    }
-    const LOCALE_ALLOW_NEUTRAL_NAMES: u32 = 0x0800_0000;
-    let mut buf = [0u16; 85];
-    let len = unsafe {
-        let lcid = GetUserDefaultUILanguage();
-        LCIDToLocaleName(
-            lcid as u32,
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-            LOCALE_ALLOW_NEUTRAL_NAMES,
-        )
-    };
-    if len > 1 {
-        let s = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
-        if !s.is_empty() {
-            return Some(s);
-        }
-    }
-    None
-}
+fn migrate_legacy_chrome_localstorage(window: &Window, data_root: &Path) -> Option<String> {
+    let chrome_dir = data_root.join("Chrome");
+    let marker = data_root.join(".chrome_migrated_v1");
+    let dump_path = data_root.join("ui_migrated_ls.json");
 
-#[cfg(not(target_os = "windows"))]
-fn system_ui_locale() -> Option<String> {
-    None
-}
-
-fn prewarm_main_env(main_dir: &Path, browser_args: &str) {
-    let gen = PREWARM_GEN.load(Ordering::Acquire);
-    let opts = CoreWebView2EnvironmentOptions::default();
-    unsafe {
-        opts.set_additional_browser_arguments(browser_args.to_string());
-        opts.set_are_browser_extensions_enabled(true);
-        if let Some(lang) = system_ui_locale() {
-            opts.set_language(lang);
-        }
+    if dump_path.is_file() {
+        return fs::read_to_string(&dump_path).ok().filter(|s| s.starts_with('{'));
     }
-    let env_opts: ICoreWebView2EnvironmentOptions = opts.into();
-    let user_data = HSTRING::from(main_dir);
-    let handler =
-        CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |err, env| {
-            if err.is_ok() && PREWARM_GEN.load(Ordering::Acquire) == gen {
-                if let Some(e) = env {
-                    PREWARMED_MAIN_ENV.with(|c| {
-                        *c.borrow_mut() = Some(e);
-                    });
-                }
+    if marker.exists() || !chrome_dir.join("EBWebView").is_dir() {
+        return None;
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let mut legacy_ctx = WebContext::new(Some(chrome_dir.clone()));
+    let html = b"<!doctype html><script>try{const o={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k!==null)o[k]=localStorage.getItem(k);}window.ipc.postMessage(JSON.stringify(o));}catch{window.ipc.postMessage('{}');}</script>".to_vec();
+    let built = WebViewBuilder::new_with_web_context(&mut legacy_ctx)
+        .with_bounds(Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(1, 1).into(),
+        })
+        .with_visible(false)
+        .with_asynchronous_custom_protocol("kase".into(), move |_id, _req, responder| {
+            if let Ok(resp) = Response::builder()
+                .status(200)
+                .header("Content-Type", "text/html; charset=utf-8")
+                .body(Cow::Owned(html.clone()))
+            {
+                responder.respond(resp);
             }
-            Ok(())
-        }));
-    unsafe {
-        let _ = CreateCoreWebView2EnvironmentWithOptions(
-            PCWSTR::null(),
-            &user_data,
-            &env_opts,
-            &handler,
-        );
+        })
+        .with_ipc_handler(move |req| {
+            let _ = tx.send(req.body().to_string());
+        })
+        .with_url("kase://localhost/migrate_ls")
+        .build_as_child(window);
+
+    let mut result: Option<String> = None;
+    if let Ok(wv) = built {
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < deadline {
+            win_util::pump_win32_messages();
+            if let Ok(body) = rx.try_recv() {
+                if body.starts_with('{') && body.ends_with('}') && body.len() > 2 {
+                    let _ = fs::write(&dump_path, &body);
+                    result = Some(body);
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        drop(wv);
     }
+    drop(legacy_ctx);
+    let _ = fs::write(&marker, "1");
+    // Attende lo shutdown del vecchio WebView2 Manager Chrome prima della pulizia best-effort.
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = fs::remove_dir_all(&chrome_dir);
+    result
 }
 
 #[cfg(target_os = "windows")]
@@ -4222,24 +4527,6 @@ fn load_dpapi_note(_path: &Path) -> std::io::Result<String> {
     Ok(String::new())
 }
 
-fn copy_dir_simple(src: &Path, dst: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ft = entry.file_type()?;
-        if ft.is_symlink() {
-            continue;
-        }
-        let target = dst.join(entry.file_name());
-        if ft.is_dir() {
-            let _ = copy_dir_simple(&entry.path(), &target);
-        } else if ft.is_file() {
-            let _ = fs::copy(entry.path(), &target);
-        }
-    }
-    Ok(())
-}
-
 #[cfg(target_os = "windows")]
 fn ensure_webview2_runtime() -> bool {
     use std::ffi::OsStr;
@@ -4472,6 +4759,19 @@ mod win_reg {
 }
 
 #[cfg(target_os = "windows")]
+fn notify_shell_on_version_change(data_root: &Path) {
+    let stamp = data_root.join(".last_version");
+    let prev = fs::read_to_string(&stamp).unwrap_or_default();
+    if prev.trim() != updater::CURRENT_VERSION {
+        let _ = fs::write(&stamp, updater::CURRENT_VERSION);
+        win_reg::notify_assoc_changed();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn notify_shell_on_version_change(_data_root: &Path) {}
+
+#[cfg(target_os = "windows")]
 fn get_autostart_enabled() -> bool {
     win_reg::get_sz(r"Software\Microsoft\Windows\CurrentVersion\Run", "KASE")
         .map(|s| !s.trim().is_empty())
@@ -4690,7 +4990,7 @@ fn try_forward_to_running_instance(url: Option<&str>) -> bool {
             written: *mut u32,
             overlapped: *mut core::ffi::c_void,
         ) -> i32;
-        fn CloseHandle(handle: isize) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
     }
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const OPEN_EXISTING: u32 = 3;
@@ -4720,7 +5020,7 @@ fn try_forward_to_running_instance(url: Option<&str>) -> bool {
             &mut written,
             std::ptr::null_mut(),
         );
-        let _ = CloseHandle(h);
+        let _ = CloseHandle(h as *mut core::ffi::c_void);
         true
     }
 }
@@ -4753,7 +5053,7 @@ fn spawn_single_instance_listener(proxy: EventLoopProxy<IpcEvent>) {
             read: *mut u32,
             overlapped: *mut core::ffi::c_void,
         ) -> i32;
-        fn CloseHandle(handle: isize) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
         fn GetLastError() -> u32;
     }
     const PIPE_ACCESS_INBOUND: u32 = 0x0000_0001;
@@ -4821,7 +5121,7 @@ fn spawn_single_instance_listener(proxy: EventLoopProxy<IpcEvent>) {
             }
         }
         unsafe {
-            let _ = CloseHandle(h);
+            let _ = CloseHandle(h as *mut core::ffi::c_void);
         }
     });
 }
@@ -4835,12 +5135,20 @@ fn main() {
     if try_forward_to_running_instance(launch_url.as_deref()) {
         return;
     }
+    let _job_guard = win_util::JobGuard::attach_current_process();
     if !ensure_webview2_runtime() {
         return;
     }
-    let event_loop = EventLoop::<IpcEvent>::with_user_event()
-        .build()
-        .expect("impossibile avviare il loop eventi");
+    let event_loop = match EventLoop::<IpcEvent>::with_user_event().build() {
+        Ok(el) => el,
+        Err(e) => {
+            win_util::show_error_dialog(
+                "KASE — Errore avvio",
+                &format!("Impossibile avviare il loop eventi di Windows:\n{e}"),
+            );
+            return;
+        }
+    };
     let proxy = event_loop.create_proxy();
     spawn_single_instance_listener(proxy.clone());
     let mut app = KaseApp::new(proxy, launch_url);
