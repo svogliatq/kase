@@ -24,6 +24,8 @@ mod shield;
 mod updater;
 mod win_util;
 
+include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -225,22 +227,7 @@ impl KaseApp {
             .and_then(|p| p.parent().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let candidates = [
-            exe_dir.join("ui"),
-            exe_dir.join("../ui"),
-            exe_dir.join("../../ui"),
-            PathBuf::from("ui"),
-        ];
-        let ui_dir = candidates
-            .into_iter()
-            .find(|p| p.join("index.html").is_file())
-            .unwrap_or_else(|| exe_dir.join("ui"));
-        if !ui_dir.join("index.html").is_file() {
-            eprintln!(
-                "[KASE] ERRORE: ui/index.html non trovato. Percorso cercato: {}",
-                ui_dir.join("index.html").display()
-            );
-        }
+        let ui_dir = exe_dir.join("ui");
 
         let data_root = local_data_dir().join("KASE.Web");
         let extensions_dir = data_root.join("Extensions");
@@ -3525,7 +3512,8 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 }
 
                 let decoded = percent_decode(raw_path);
-                let rel = decoded.trim_start_matches('/');
+                let rel_no_q = decoded.split('?').next().unwrap_or("");
+                let rel = rel_no_q.trim_start_matches('/');
                 let rel = if rel.is_empty() { "index.html" } else { rel };
                 if !is_safe_rel_path(rel) {
                     if let Ok(resp) = Response::builder().status(403).body(Cow::Owned(Vec::new())) {
@@ -3533,31 +3521,17 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                     }
                     return;
                 }
-                let candidate = canon_ui.join(rel);
-                let Ok(real_raw) = fs::canonicalize(&candidate) else {
-                    if let Ok(resp) = Response::builder().status(404).body(Cow::Owned(Vec::new())) {
-                        responder.respond(resp);
-                    }
-                    return;
-                };
-                let real = strip_verbatim_prefix(real_raw);
-                if !real.starts_with(&canon_ui) {
-                    if let Ok(resp) = Response::builder().status(403).body(Cow::Owned(Vec::new())) {
-                        responder.respond(resp);
-                    }
-                    return;
-                }
-                match fs::read(&real) {
-                    Ok(bytes) => {
+                match get_embedded_ui(rel) {
+                    Some(bytes) => {
                         if let Ok(resp) = Response::builder()
                             .status(200)
                             .header("Content-Type", content_type(rel))
-                            .body(Cow::Owned(bytes))
+                            .body(Cow::Borrowed(bytes))
                         {
                             responder.respond(resp);
                         }
                     }
-                    Err(_) => {
+                    None => {
                         if let Ok(resp) = Response::builder().status(404).body(Cow::Owned(Vec::new())) {
                             responder.respond(resp);
                         }
@@ -3832,7 +3806,7 @@ impl KaseApp {
         };
         configure_overlay_exstyle(&ov_win, true, true);
 
-        let ui_dir = canon_ui.to_path_buf();
+        let _ui_dir = canon_ui.to_path_buf();
         let proxy_ipc = self.proxy.clone();
         let proxy_ov_crash = self.proxy.clone();
         let ov_size = ov_win.inner_size();
@@ -3857,25 +3831,16 @@ impl KaseApp {
                     }
                 };
                 let decoded = percent_decode(req.uri().path());
-                let rel = decoded.trim_start_matches('/');
+                let rel_no_q = decoded.split('?').next().unwrap_or("");
+                let rel = rel_no_q.trim_start_matches('/');
                 let rel = if rel.is_empty() { "overlay.html" } else { rel };
                 if !is_safe_rel_path(rel) {
                     respond(403, None, Vec::new());
                     return;
                 }
-                let candidate = ui_dir.join(rel);
-                let Ok(real_raw) = fs::canonicalize(&candidate) else {
-                    respond(404, None, Vec::new());
-                    return;
-                };
-                let real = strip_verbatim_prefix(real_raw);
-                if !real.starts_with(&ui_dir) {
-                    respond(403, None, Vec::new());
-                    return;
-                }
-                match fs::read(&real) {
-                    Ok(bytes) => respond(200, Some(content_type(rel)), bytes),
-                    Err(_) => respond(404, None, Vec::new()),
+                match get_embedded_ui(rel) {
+                    Some(bytes) => respond(200, Some(content_type(rel)), bytes.to_vec()),
+                    None => respond(404, None, Vec::new()),
                 }
             })
             .with_navigation_handler(|target| {
@@ -4468,6 +4433,8 @@ fn content_type(rel: &str) -> &'static str {
         "image/webp"
     } else if rel.ends_with(".ico") {
         "image/x-icon"
+    } else if rel.ends_with(".woff2") {
+        "font/woff2"
     } else {
         "application/octet-stream"
     }

@@ -3,8 +3,8 @@
 #ifndef VER_MAJOR
 #define VER_MAJOR 0
 #define VER_MINOR 6
-#define VER_PATCH 0
-#define VER_STR "0.6.0.0"
+#define VER_PATCH 1
+#define VER_STR "0.6.1.0"
 #endif
 
 1 VERSIONINFO

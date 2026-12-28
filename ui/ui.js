@@ -538,8 +538,16 @@ function applyLunaOutfit(key){
    const artEl=$('art');
    if(artEl){artEl.onerror=()=>{artEl.src='luna.webp'};artEl.src=lunaOutfitSrc()}
  }
- const sel=$('lunaOutfitSelect');
- if(sel){sel.value=lunaOutfit;sel.disabled=hasCustomBg}
+ const grid=$('lunaOutfitGrid');
+ if(grid){
+   grid.classList.toggle('disabled',hasCustomBg);
+   for(const b of grid.querySelectorAll('.outfitCard')){
+     const act=b.dataset.outfit===lunaOutfit;
+     b.classList.toggle('active',act);
+     b.setAttribute('aria-pressed',String(act));
+     b.disabled=hasCustomBg
+   }
+ }
 }
 function applyCustomBg(has){
  hasCustomBg=!!has;
@@ -555,8 +563,11 @@ function applyCustomBg(has){
  else root.style.removeProperty('--custom-bg-url');
  const resetBtn=$('customBgReset');
  if(resetBtn){resetBtn.disabled=!hasCustomBg;resetBtn.hidden=!hasCustomBg}
- const outfitSel=$('lunaOutfitSelect');
- if(outfitSel)outfitSel.disabled=hasCustomBg;
+ const grid=$('lunaOutfitGrid');
+ if(grid){
+   grid.classList.toggle('disabled',hasCustomBg);
+   for(const b of grid.querySelectorAll('.outfitCard'))b.disabled=hasCustomBg
+ }
  updateMotion()
 }
 async function processCustomBgFile(file){
@@ -756,14 +767,18 @@ function openSitePopover(anchorEl){
  }
  if(host){
    const excluded=isShieldExcluded(host);
-   const shBtn=item('shield',excluded?t3('Riattiva KASE Shield su questo sito','Enable KASE Shield on this site','Включить KASE Shield'):t3('Disattiva KASE Shield su questo sito','Disable KASE Shield on this site','Отключить KASE Shield'),()=>{
-     send('shield-toggle-site',host,true);
-     if(excluded)shieldState.exceptions=shieldState.exceptions.filter(x=>x!==host);
-     else if(!shieldState.exceptions.includes(host))shieldState.exceptions=[...shieldState.exceptions,host].sort();
-     updateShieldButton();
-     dismissPanel()
-   },excluded?t3('Off','Off','Выкл'):t3('Attivo','On','Вкл'));
-   parts.push(shBtn)
+   const shSwitch=check(
+     t3('Shield attivo su questo sito','Shield active on this site','Shield активен на сайте'),
+     !excluded,
+     on=>{
+       send('shield-toggle-site',host,true);
+       if(on)shieldState.exceptions=shieldState.exceptions.filter(x=>x!==host);
+       else if(!shieldState.exceptions.includes(host))shieldState.exceptions=[...shieldState.exceptions,host].sort();
+       updateShieldButton();
+       dismissPanel()
+     }
+   );
+   parts.push(group(shSwitch))
  }
  if(isHttps&&!temporary(current)){
    parts.push(item('lock',local('Разрешения сайтов','Site permissions'),()=>devicePanel()))
@@ -1155,7 +1170,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.0';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.1';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -2194,8 +2209,20 @@ function settings(section=0){
  resetBgBtn.id='customBgReset';resetBgBtn.disabled=!hasCustomBg;resetBgBtn.hidden=!hasCustomBg;
  customBgBtns.append(pickBgBtn,resetBgBtn);
  customBgRow.append(el('span',tr('Изображение новой вкладки')),customBgBtns);
- const outfitRow=select('Outfit',{default:'Default',lace:'Lace',choker:'Choker',techwear:'Techwear'},lunaOutfit,applyLunaOutfit);
- const outfitSel=outfitRow.querySelector('select');outfitSel.id='lunaOutfitSelect';outfitSel.disabled=hasCustomBg;
+ const outfitRow=el('div','','outfitSection'+(hasCustomBg?' disabled':''));
+ outfitRow.id='lunaOutfitGrid';
+ outfitRow.append(el('span','Outfit','outfitLabel'));
+ const outfitCards=el('div','','outfitGrid');
+ for(const [key,label] of [['default','Default'],['lace','Lace'],['choker','Choker'],['techwear','Techwear']]){
+   const card=button('',()=>applyLunaOutfit(key),'outfitCard'+(lunaOutfit===key?' active':''));
+   card.dataset.outfit=key;
+   card.setAttribute('aria-pressed',String(lunaOutfit===key));
+   card.disabled=hasCustomBg;
+   const thumb=el('img');thumb.src=LUNA_OUTFITS[key];thumb.alt=label;thumb.loading='lazy';thumb.decoding='async';
+   card.append(thumb,el('span',label));
+   outfitCards.append(card)
+ }
+ outfitRow.append(outfitCards);
  const importBtn=item('download',t3('Importa da altri browser','Import from other browsers','Импорт из других браузеров'),()=>importPanel(false,()=>settings(0)),t3('Rilevamento automatico','Auto-detect','Автопоиск'));
  const panels=[
   [defaults,importBtn,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],

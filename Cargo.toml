@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
-description = "KASE 0.6.0 — KASE Shield (ads, tracker, anti-redirect, privacy, anti-fingerprinting) & Performance Engine (Rust + WebView2)"
+description = "KASE 0.6.1 — Single-file KASE.exe (UI embedded), Outfit mini-cards, Shield switch nel popover e Ctrl+Shift+T"
 
 [dependencies]
 http = "1"
