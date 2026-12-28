@@ -12,31 +12,74 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 use serde_json::{json, Value};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const DEFAULT_GITHUB_OWNER: &str = "svogliatq";
+const DEFAULT_GITHUB_REPO: &str = "kase";
 
-fn normalize_source_url(input: &str) -> Result<String, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err("unconfigured".to_string());
-    }
-    // Accetta formato compatto GitHub `utente/repo`
-    if !trimmed.contains("://") && trimmed.split('/').count() == 2 {
-        let parts: Vec<&str> = trimmed.split('/').collect();
-        let valid = parts.iter().all(|s| {
-            !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        });
-        if valid {
-            return Ok(format!(
-                "https://api.github.com/repos/{}/{}/releases/latest",
-                parts[0], parts[1]
-            ));
+fn extract_tag_from_atom(xml: &str) -> Option<String> {
+    let entry_start = xml.find("<entry>")?;
+    let entry = &xml[entry_start..];
+    let entry_end = entry.find("</entry>").unwrap_or(entry.len());
+    let slice = &entry[..entry_end];
+    if let Some(pos) = slice.find("/releases/tag/") {
+        let rest = &slice[pos + "/releases/tag/".len()..];
+        let tag: String = rest
+            .chars()
+            .take_while(|c| !matches!(c, '"' | '\'' | '<' | '&' | '?' | '#'))
+            .collect();
+        if !tag.is_empty() {
+            return Some(tag);
         }
     }
-    if !trimmed.to_ascii_lowercase().starts_with("https://") {
-        return Err("Solo indirizzi HTTPS o formato GitHub utente/repo.".to_string());
+    None
+}
+
+fn check_atom_fallback(owner: &str, repo: &str, ua: &str) -> Option<Value> {
+    let atom_url = format!("https://github.com/{owner}/{repo}/releases.atom");
+    let out = Command::new("curl.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "--fail",
+            "--silent",
+            "--location",
+            "--proto",
+            "=https",
+            "--max-time",
+            "15",
+            "-H",
+            ua,
+            &atom_url,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
-    Ok(trimmed.to_string())
+    let xml = String::from_utf8_lossy(&out.stdout);
+    let tag = extract_tag_from_atom(&xml)?;
+    let remote_ver = tag.trim_start_matches(['v', 'V']).to_string();
+    if remote_ver.is_empty() {
+        return None;
+    }
+    if !is_newer(&remote_ver, CURRENT_VERSION) {
+        return Some(json!({
+            "op": "update-info",
+            "status": "up-to-date",
+            "current": CURRENT_VERSION,
+            "version": remote_ver
+        }));
+    }
+    let dl_url = format!(
+        "https://github.com/{owner}/{repo}/releases/download/{tag}/KASE-{tag}-win64.zip"
+    );
+    Some(json!({
+        "op": "update-info",
+        "status": "available",
+        "current": CURRENT_VERSION,
+        "version": remote_ver,
+        "url": dl_url,
+        "sha256": "",
+        "notes": ""
+    }))
 }
 
 fn parse_semver(v: &str) -> Option<(u32, u32, u32)> {
@@ -56,25 +99,10 @@ fn is_newer(remote: &str, current: &str) -> bool {
     }
 }
 
-pub fn check_for_updates(source_input: &str) -> Value {
-    let url = match normalize_source_url(source_input) {
-        Ok(u) => u,
-        Err(code) if code == "unconfigured" => {
-            return json!({
-                "op": "update-info",
-                "status": "unconfigured",
-                "current": CURRENT_VERSION
-            });
-        }
-        Err(msg) => {
-            return json!({
-                "op": "update-info",
-                "status": "error",
-                "message": msg,
-                "current": CURRENT_VERSION
-            });
-        }
-    };
+pub fn check_for_updates() -> Value {
+    let url = format!(
+        "https://api.github.com/repos/{DEFAULT_GITHUB_OWNER}/{DEFAULT_GITHUB_REPO}/releases/latest"
+    );
 
     let ua = format!("User-Agent: KASE-Browser/{CURRENT_VERSION}");
     let output = Command::new("curl.exe")
@@ -106,10 +134,13 @@ pub fn check_for_updates(source_input: &str) -> Value {
     };
 
     if !out.status.success() {
+        if let Some(fallback) = check_atom_fallback(DEFAULT_GITHUB_OWNER, DEFAULT_GITHUB_REPO, &ua) {
+            return fallback;
+        }
         return json!({
             "op": "update-info",
             "status": "error",
-            "message": "Nessuna release trovata o server non raggiungibile.",
+            "message": "Nessun aggiornamento raggiungibile al momento.",
             "current": CURRENT_VERSION
         });
     }

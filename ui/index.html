@@ -6,8 +6,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>KASE</title>
 <script src="boot.js"></script>
-<link rel="stylesheet" href="style.css?rev=0502">
-<script src="scene.js?rev=0502" defer></script><script src="i18n.js?rev=0502" defer></script><script src="ui.js?rev=0502" defer></script>
+<link rel="stylesheet" href="style.css?rev=0503">
+<script src="scene.js?rev=0503" defer></script><script src="i18n.js?rev=0503" defer></script><script src="ui.js?rev=0503" defer></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true"><div><img src="logo.png" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
@@ -16,7 +16,7 @@
  <button id="logo" title="KASE · Home" aria-label="Home"><img src="logo.png" alt="KASE"></button>
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
- <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.5.2">0.5.2</button>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.5.3">0.5.3</button>
  <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive (stile Brave)"></button>
  <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+Shift+P)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
@@ -56,7 +56,7 @@
  </div>
  <div id="quick"></div>
  </section>
- <footer><button id="motion" title="Metti in pausa l'animazione"></button><div class="controls"><button id="later" data-i="book" title="Leggi più tardi (Ctrl+Shift+B)"></button><button id="notes" data-i="note" title="Blocco note"></button><button id="custom" data-i="tune" title="Personalizza la pagina iniziale">Personalizza</button></div></footer>
+ <footer><button id="motion" title="Metti in pausa l'animazione"></button><div class="controls"><button id="homeUpdateBadge" hidden title="Aggiornamento disponibile"></button><button id="later" data-i="book" title="Leggi più tardi (Ctrl+Shift+B)"></button><button id="notes" data-i="note" title="Blocco note"></button><button id="homeSettings" data-i="gear" title="Impostazioni" aria-label="Impostazioni"></button><button id="custom" data-i="tune" title="Personalizza la pagina iniziale">Personalizza</button></div></footer>
 </main>
 <section id="updatesPage" aria-label="Aggiornamenti" tabindex="-1" hidden>
  <div class="releaseWrap">
@@ -65,25 +65,26 @@
    <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
-    <h3><img src="word.svg" alt="KASE"> <span>0.5.2</span></h3>
-    <p>Fix critici Win32 &amp; UX: anteprima live sotto i pannelli, doppio clic massimizza, Home non distruttiva, importatore opt-in dinamico, cursori nativi e logo #2E pulito</p>
+    <h3><img src="word.svg" alt="KASE"> <span>0.5.3</span></h3>
+    <p>Animazioni coerenti stile Apple (solo transform/opacity), fix chiusura pannelli, fix salto sfondo Home al ripristino e aggiornamento 1-clic</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
   <div class="channel">
     <div>
       <h3>Aggiorna direttamente da KASE</h3>
-      <p id="updateStatus" role="status">Inserisci un repository GitHub (es. utente/kase) o un URL HTTPS di release e clicca «Controlla aggiornamenti».</p>
+      <p id="updateStatus" role="status">Controlla se è disponibile una nuova versione di KASE.</p>
       <div class="updateBar">
-        <input id="updateSource" type="text" placeholder="utente/repo oppure https://…/release.json" autocomplete="off" spellcheck="false" maxlength="300">
         <button id="checkUpdate" type="button" class="action primary" data-i="reload">Controlla aggiornamenti</button>
-        <button id="installUpdate" type="button" class="action primary" data-i="download" hidden>Scarica e aggiorna</button>
+        <button id="installUpdate" type="button" class="action primary" data-i="download" hidden>Aggiorna</button>
       </div>
     </div>
   </div>
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
+    <h4>Animazioni Stile Apple, Fix Chiusura Pannelli &amp; Restore Home (0.5.3)</h4>
+    <p>Sistema di movimento unificato solo GPU (<code>transform</code> + <code>opacity</code>) con curve morbide in apertura e uscita secca simmetrica su tutti i pannelli laterali (Cronologia inclusa), menu 3 puntini e modali centrate; sfumatura sincronizzata di <code>#tabBackdrop</code>, macchina a stati anti-blocco su aperture rapide, fix definitivo del salto sfondo Home al ripristino da minimizzato e aggiornamento automatico 1-clic.</p>
     <h4>Bug Bloccanti Win32, Web &amp; QA (0.5.2)</h4>
     <p>Risolta la pagina nera sotto i pannelli tramite snapshot <code>#tabBackdrop</code> con velo semi-trasparente e reveal sincronizzato; ripristinato il doppio clic sulla barra titolo per Maximize/Restore senza conflitto con il trascinamento; clic sul logo KASE e pulsante Home ora non distruttivi (la pagina resta viva in background con ritorno rapido tramite Indietro); importatore opt-in con rilevamento dinamico di profili Chromium/Firefox e badge profilo; audit completo dei cursori nativi Windows e logo <code>mark.svg</code> #2E rifinito senza bordo esterno.</p>
     <h4>Motore, RAM, Processi &amp; 0% GPU (0.5.1)</h4>

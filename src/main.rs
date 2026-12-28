@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! KASE 0.5.2 — Host nativo in Rust (winit + wry / WebView2)
+//! KASE 0.5.3 — Host nativo in Rust (winit + wry / WebView2)
 //!
 //! - Icona e risorsa PE integrate (logo KASE #2E)
 //! - Job Object Win32 anti-zombie e clamp multi-monitor sicuro
@@ -770,8 +770,10 @@ impl KaseApp {
             return;
         };
         let size = window.inner_size();
+        let is_minimized =
+            window.is_minimized().unwrap_or(false) || size.width < 320 || size.height < 240;
         let was_hidden = self.last_sent_occluded;
-        let hidden_win = size.width == 0 || size.height == 0 || self.occluded;
+        let hidden_win = is_minimized || self.occluded;
         if hidden_win != self.last_sent_occluded {
             self.last_sent_occluded = hidden_win;
             self.send_json(json!({ "op": "window-occluded", "occluded": hidden_win }));
@@ -784,13 +786,16 @@ impl KaseApp {
                 self.cancel_memory_trim();
             }
         }
+        // Mantieni `chrome` visibile (con bounds congelati) anche se minimizzato/occluso:
+        // evita il flash e lo slittamento dal basso dello sfondo Home al ripristino da barra applicazioni.
+        // `chrome` viene nascosto solo durante il fullscreen HTML5 di una scheda web.
         if let Some(chrome) = &self.chrome {
-            let want_chrome = !hidden_win && self.fullscreen_tab.is_none();
+            let want_chrome = self.fullscreen_tab.is_none();
             if want_chrome != self.chrome_visible {
                 let _ = chrome.set_visible(want_chrome);
                 self.chrome_visible = want_chrome;
             }
-            if want_chrome {
+            if want_chrome && !is_minimized {
                 let (side, top_in) = self.resize_insets();
                 let cw = size.width.saturating_sub((side * 2) as u32);
                 let ch = (size.height as i32 - top_in - side).max(0) as u32;
@@ -815,7 +820,7 @@ impl KaseApp {
                 if show_active {
                     Self::resume_tab_if_needed(tab);
                 }
-                if !hidden_win && (mark_inactive_dirty || tab.dirty_bounds || self.fullscreen_tab.is_some()) {
+                if !is_minimized && !hidden_win && (mark_inactive_dirty || tab.dirty_bounds || self.fullscreen_tab.is_some()) {
                     let _ = tab.webview.set_bounds(bounds);
                     tab.dirty_bounds = false;
                 }
@@ -824,7 +829,7 @@ impl KaseApp {
                     tab.visible = show_active;
                 }
             } else {
-                if mark_inactive_dirty {
+                if !is_minimized && mark_inactive_dirty {
                     tab.dirty_bounds = true;
                 }
                 if tab.visible {
@@ -2275,10 +2280,9 @@ impl KaseApp {
                 }
             }
             "update-check" => {
-                let source = v.get("source").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
-                    let info = updater::check_for_updates(&source);
+                    let info = updater::check_for_updates();
                     let _ = proxy.send_event(IpcEvent::Internal(json!({
                         "op": "__update_forward",
                         "payload": info
@@ -3443,7 +3447,8 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 self.shutdown(event_loop);
             }
             WindowEvent::Resized(sz) => {
-                if self.fullscreen_tab.is_none() {
+                let minimized = sz.width < 320 || sz.height < 240;
+                if !minimized && self.fullscreen_tab.is_none() {
                     if let Some(w) = &self.window {
                         if !w.is_maximized() && sz.width >= 640 && sz.height >= 480 {
                             let pos = w.outer_position().unwrap_or(PhysicalPosition::new(100, 80));
@@ -3451,7 +3456,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                         }
                     }
                 }
-                self.update_layout(true);
+                self.update_layout(!minimized);
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.update_layout(true);

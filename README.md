@@ -11,7 +11,7 @@
 
 ---
 
-## Funzionalità principali (`0.5.2`)
+## Funzionalità principali (`0.5.3`)
 
 - **Host nativo in Rust (`winit` + `wry` / WebView2)**: ~22 MB di RAM host, pacchetto portabile leggero (`KASE.exe` + `ui/`), finestra borderless Windows 11 con ridimensionamento nativo sui 4 lati/angoli (`WM_NCHITTEST`), doppio clic massimizza/ripristina, angoli arrotondati e Snap Layouts.
 - **Motore Overlay Nativo & Preview Live**: pillola permessi (microfono/fotocamera), Toast e suggerimenti barra indirizzi flottanti sopra qualsiasi sito o video senza mai nascondere la scheda attiva (**0% CPU/GPU a riposo**, zero `backdrop-filter`), e pannelli KASE con anteprima live della pagina sottostante (mai schermo nero).

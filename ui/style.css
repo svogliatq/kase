@@ -14,11 +14,12 @@ button:focus-visible,select:focus-visible,:is(.tab,.departing):focus-visible,tex
 svg{width:18px;height:18px;flex:none;display:block}
 header{height:var(--top);background:#101013;position:relative;z-index:2;border-bottom:1px solid var(--line)}
 #titlebar{height:42px;background:#09090b;padding-left:9px;gap:7px}
-#logo{position:relative;width:38px;height:33px;border-radius:9px;margin-right:4px;padding:0;flex:none;background:transparent}
+#logo{position:relative;width:38px;height:33px;border-radius:9px;margin-right:4px;padding:0;flex:none;background:transparent;transition:background .16s var(--ease-open),transform .14s var(--ease-open)}
 #logo img{width:22px;height:22px;display:block;border-radius:5px}
 #logo:hover:not(.active){background:#161617}
 #logo.active{background:linear-gradient(#29292e,#202025);box-shadow:inset 0 0 0 1px #ffffff24,0 0 0 1px rgba(var(--glow),.24)}
-#logo.active::after{content:'';position:absolute;left:9px;right:9px;bottom:2px;height:2px;border-radius:2px;background:var(--accent)}
+#logo::after{content:'';position:absolute;left:9px;right:9px;bottom:2px;height:2px;border-radius:2px;background:var(--accent);opacity:0;transform:scaleX(.35);transition:opacity .18s var(--ease-open),transform .2s var(--ease-open)}
+#logo.active::after{opacity:1;transform:scaleX(1)}
 #tabs{gap:4px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;align-self:stretch}
 :is(.tab,.departing){padding:0 6px 0 13px;gap:10px;width:229px;min-width:113px;flex-shrink:1;height:33px;border-radius:9px;cursor:pointer;font-size:12px;color:#aaa;transition:background .16s}
 :is(.tab,.departing).active{background:linear-gradient(#29292e,#202025);box-shadow:inset 0 0 0 1px #ffffff0f;color:white}:is(.tab,.departing):not(.active):hover{background:#161617}
@@ -69,12 +70,14 @@ h1 img{display:block;width:100%;filter:drop-shadow(0 3px 25px rgba(var(--glow),.
 footer{position:absolute;bottom:3.65%;left:2.35%;right:2.95%;justify-content:space-between}
 footer button,#motion{border:1px solid #ffffff26;border-radius:22px;background:#111116e6;height:39px;width:39px;color:#d5d5dc}
 #motion{background:#111117e6;color:#fff;box-shadow:0 2px 12px #0004}#motion:hover{background:#18181f}
-.controls{gap:10px}#custom{width:auto;padding:0 17px;gap:10px;font-size:13px}#custom svg,#motion svg{width:16px}
+.controls{gap:10px}#custom{width:auto;padding:0 17px;gap:10px;font-size:13px}#custom svg,#motion svg,#homeSettings svg{width:16px}
+#homeUpdateBadge{width:auto;padding:0 13px;gap:7px;font-size:12.5px;font-weight:550;color:var(--accent);border-color:rgba(var(--glow),.32)}
+#homeUpdateBadge::before{content:'';width:7px;height:7px;border-radius:50%;background:#4ade80;flex:none}
 .float{position:absolute;left:0;right:0;top:calc(100% + 10px);border:1px solid var(--line);background:#19191f;border-radius:18px;box-shadow:0 10px 36px #000b;padding:6px}
 #engines{width:207px;max-height:min(260px,40dvh);overflow-y:auto;scrollbar-width:thin}.float button{width:100%;height:39px;padding:0 12px;gap:10px;justify-content:flex-start}.float button svg{width:16px}.float button.selected{background:#ffffff0e;color:var(--accent)}
 .float button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#panel{width:min(410px,95vw);padding:0;border:1px solid #ffffff20;background:linear-gradient(150deg,#1c1c22,#101013 60%);border-radius:22px;color:white;max-height:calc(100dvh - 40px);box-shadow:0 24px 80px #0008;overflow:hidden}
-#panel[open]{display:flex;flex-direction:column;animation:open .18s ease-out}
+#panel{width:min(410px,95vw);padding:0;border:1px solid #ffffff20;background:linear-gradient(150deg,#1c1c22,#101013 60%);border-radius:22px;color:white;max-height:calc(100dvh - 40px);box-shadow:0 24px 80px #0008;overflow:hidden;will-change:transform,opacity}
+#panel[open]{display:flex;flex-direction:column}
 #panel.side{margin:14px 14px 14px auto;max-height:none;height:calc(100dvh - 28px)}
 @keyframes open{from{opacity:0;transform:translateY(7px)}}
 #panel::backdrop{background:#000a}
@@ -293,13 +296,11 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 @media(min-width:751px) and (max-width:1130px){#visual{width:50.5%}}
 
 @media(prefers-reduced-motion:no-preference){
- :is(.tab,.departing).arrive{animation:tabIn .15s cubic-bezier(.2,.8,.2,1)}
- #panel.side[open]{animation:slidePanel .18s cubic-bezier(.2,.8,.2,1)}
- #suggest:not([hidden]){animation:hintIn .11s ease-out}
+ :is(.tab,.departing).arrive{animation:tabIn .2s var(--ease-open)}
+ #suggest:not([hidden]){animation:hintIn .14s var(--ease-open)}
 }
-@keyframes tabIn{from{opacity:0;transform:translateX(-5px)}}
-@keyframes slidePanel{from{opacity:0;transform:translateX(12px)}}
-@keyframes hintIn{from{opacity:0;transform:translateY(-3px)}}
+@keyframes tabIn{from{opacity:0;transform:translateY(-4px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes hintIn{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
 #panel select{max-width:54%;text-overflow:ellipsis}
 :root[data-corner$=l] #clock{left:2.35%;right:auto;align-items:start}
 :root[data-corner^=b] #clock{top:auto;bottom:calc(4% + 45px)}
@@ -313,12 +314,12 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 :root[data-search-size=large] #submit svg{width:27px;height:27px}
 @media(max-height:700px){:root[data-corner=br] #clock{bottom:3%;right:calc(4% + 265px)}}
 @media(prefers-reduced-motion:no-preference){
- :is(.tab,.departing).arrive{animation:tabIn .19s cubic-bezier(.16,.85,.29,1)}
- .quick b{transition:transform .19s ease,background .16s}
+ :is(.tab,.departing).arrive{animation:tabIn .2s var(--ease-open)}
+ .quick b{transition:transform .19s var(--ease-open),background .16s}
  .quick:hover b{transform:translateY(-3px)}
- .query{transition:width .22s ease}
- .releaseWrap,.journal section{animation:open .18s ease-out}
- #toast:not([hidden]){animation:toastIn .14s ease-out}
+ .query{transition:width .22s var(--ease-open)}
+ .releaseWrap,.journal section{animation:open .2s var(--ease-open)}
+ #toast:not([hidden]){animation:toastIn .16s var(--ease-open)}
 }
 :root[data-effects=off] :is(header,main,dialog,#suggest,#updatesPage,#toast),
 :root[data-effects=off] :is(header,main,dialog,#suggest,#updatesPage) *{animation:none!important;transition:none!important}
@@ -328,25 +329,41 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 #tabs .tab.moving{animation:none;transition:none;z-index:3;position:relative;background:#303038;box-shadow:inset 0 0 0 1px #ffffff42,0 3px 12px #0006;color:white}
 
 /* 0.3.3 */
-#panel.side.compact{width:min(336px,92vw);height:fit-content;max-height:calc(100dvh - 116px);margin:98px 12px auto auto;border-radius:16px}
+#panel.side.compact{width:min(336px,92vw);min-width:min(336px,92vw);height:fit-content;max-height:calc(100dvh - 116px);margin:98px 12px auto auto;border-radius:16px}
 #panel.compact .top{padding:9px 13px}
 #panel.compact h2{font-size:16px}
 #panel.compact #body{gap:2px;padding:8px}
 #panel.compact .item{border:none;background:transparent;height:35px;min-height:35px;padding:0 10px;font-size:13px;border-radius:8px}
 #panel.compact .item:is(:hover,:focus-visible){background:rgba(var(--glow),.12)}
 #panel.compact .item:nth-child(4),#panel.compact .item:nth-last-child(3){margin-top:5px;border-top:1px solid var(--line)}
-#panel.overSite{border-radius:20px;background:linear-gradient(150deg,#1c1c22,#101013 60%);box-shadow:0 24px 80px #0009;animation:none}
+#panel.overSite{border-radius:20px;background:linear-gradient(150deg,#1c1c22,#101013 60%);box-shadow:0 24px 80px #0009}
 #panel.side.compact.overSite{border-radius:16px}
 #panel.overSite::backdrop{background:rgba(0,0,0,.38)}
 #panel.compact.overSite::backdrop{background:rgba(0,0,0,.14)}
 
-:root{--ui-speed:330ms}
-:root[data-speed=slow]{--ui-speed:490ms}
-:root[data-speed=fast]{--ui-speed:185ms}
+:root{--ease-open:cubic-bezier(.22,1,.36,1);--ease-close:cubic-bezier(.4,0,1,1);--dur-open:220ms;--dur-close:165ms;--ui-speed:220ms}
+:root[data-speed=slow]{--dur-open:300ms;--dur-close:210ms;--ui-speed:300ms}
+:root[data-speed=fast]{--dur-open:170ms;--dur-close:130ms;--ui-speed:170ms}
+@keyframes kaseDrawerIn{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:none}}
+@keyframes kaseDrawerOut{from{opacity:1;transform:none}to{opacity:0;transform:translateX(20px)}}
+@keyframes kasePopoverIn{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes kasePopoverOut{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-6px) scale(.96)}}
+@keyframes kaseModalIn{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes kaseModalOut{from{opacity:1;transform:none}to{opacity:0;transform:translateY(8px) scale(.96)}}
+@keyframes kaseFadeIn{from{opacity:0}to{opacity:1}}
+@keyframes kaseFadeOut{from{opacity:1}to{opacity:0}}
+#panel.panel-drawer{transform-origin:right center}
+#panel.panel-popover{transform-origin:top right}
+#panel.panel-modal{transform-origin:center center}
 @media(prefers-reduced-motion:no-preference){
- :root[data-effects=on] :is(#panel[open],.tab.arrive,#suggest:not([hidden])){animation-duration:var(--ui-speed)}
- :root[data-effects=on] #panel.overSite[open]{animation:none}
- @keyframes tabIn{from{opacity:0;transform:translateY(7px) scale(.93)}}
+ :root[data-effects=on] #panel.panel-drawer.is-open{animation:kaseDrawerIn var(--dur-open) var(--ease-open) both}
+ :root[data-effects=on] #panel.panel-drawer.is-closing{animation:kaseDrawerOut var(--dur-close) var(--ease-close) both}
+ :root[data-effects=on] #panel.panel-popover.is-open{animation:kasePopoverIn var(--dur-open) var(--ease-open) both}
+ :root[data-effects=on] #panel.panel-popover.is-closing{animation:kasePopoverOut var(--dur-close) var(--ease-close) both}
+ :root[data-effects=on] #panel.panel-modal.is-open{animation:kaseModalIn var(--dur-open) var(--ease-open) both}
+ :root[data-effects=on] #panel.panel-modal.is-closing{animation:kaseModalOut var(--dur-close) var(--ease-close) both}
+ :root[data-effects=on] #panel.is-open::backdrop{animation:kaseFadeIn var(--dur-open) var(--ease-open) both}
+ :root[data-effects=on] #panel.is-closing::backdrop{animation:kaseFadeOut var(--dur-close) var(--ease-close) both}
 }
 
 /* WebView2 pages occupy a child window below the 94px browser toolbar. */
@@ -389,8 +406,6 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 .fileRow progress::-webkit-progress-bar{background:#ffffff19}
 .fileRow progress::-webkit-progress-value{background:var(--accent);border-radius:8px}
 
-#panel.overSite[open]{animation:none!important}
-#panel.compact #body{transform-origin:top right}
 #panel:has(.guardLimits){width:min(440px,93vw)}
 .guardLimits{border-radius:14px;border:1px solid var(--line);background:#ffffff05;padding:0 14px}
 .guardLimits>div{display:flex;align-items:center;gap:14px;line-height:1.45;font-size:14px;padding:12px 0}
@@ -655,8 +670,9 @@ body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!impo
 .fpsRange::-webkit-slider-thumb:hover{transform:scale(1.12)}
 .fpsTicks{grid-column:1 / -1;display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);padding:0 2px;font-variant-numeric:tabular-nums}
 
-/* KASE 0.5.2: Live tab backdrop under panels & native Windows cursor audit */
-#tabBackdrop{position:fixed;left:0;top:var(--top);width:100vw;height:calc(100dvh - var(--top));object-fit:fill;pointer-events:none;z-index:1;background:#fff}
+/* KASE 0.5.2–0.5.3: Live tab backdrop under panels, Apple motion & native Windows cursor audit */
+#tabBackdrop{position:fixed;left:0;top:var(--top);width:100vw;height:calc(100dvh - var(--top));object-fit:fill;pointer-events:none;z-index:1;background:#fff;opacity:1;transition:opacity var(--dur-close) var(--ease-close)}
+body.panel-closing #tabBackdrop{opacity:0}
 .importHead{flex-wrap:wrap}
 h1,h2,h3,h4,p,label,#drag,.fine,.version,.hintTitle,.categoryTitle,.extMeta{cursor:default}
 button,select,summary,.tab,.departing,input[type=checkbox],input[type=range],.line:has(>input[type=checkbox]),#updatesPage .changes label{cursor:pointer}

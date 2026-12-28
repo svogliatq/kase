@@ -71,6 +71,7 @@ const art={
  globe:'M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0m0 0h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20',
  search:'M3 10.5a7.5 7.5 0 1 0 15 0 7.5 7.5 0 1 0-15 0M16 16l5 5',go:'M4 12h16m-7-7 7 7-7 7',
  tune:'M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m7 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0',
+ gear:'M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Zm7.4-2.1 1.6-1.1-1.6-2.8-1.9.3a6.9 6.9 0 0 0-1.1-1.1l.3-1.9L13.9 5l-1.1 1.6a6.9 6.9 0 0 0-1.6 0L10.1 5 7.3 6.5l.3 1.9a6.9 6.9 0 0 0-1.1 1.1l-1.9-.3L3 12l1.6 1.1a6.9 6.9 0 0 0 0 1.6L3 15.8l1.6 2.8 1.9-.3c.3.4.7.8 1.1 1.1l-.3 1.9 2.8 1.5 1.1-1.6a6.9 6.9 0 0 0 1.6 0l1.1 1.6 2.8-1.5-.3-1.9c.4-.3.8-.7 1.1-1.1l1.9.3 1.6-2.8-1.6-1.1a6.9 6.9 0 0 0 0-1.6Z',
  pause:'M9 5v14M15 5v14',play:'M7 4v16l12-8Z',lock:'M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3',alert:'M12 2 1 21h22zM12 9v4m0 4v.1'
 };
 const logos={
@@ -232,7 +233,7 @@ function closeEffect(t){
  if(tabStrip.classList.contains('iconTabs'))ghost.classList.add('iconTabs');
  Object.assign(ghost.style,{position:'fixed',left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',zIndex:12,pointerEvents:'none'});
  document.body.append(ghost);
- const animation=ghost.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-7px) scale(.86)'}],{duration:({slow:430,normal:290,fast:165})[speed],easing:'ease-out'});
+ const animation=ghost.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-4px) scale(.94)'}],{duration:({slow:210,normal:160,fast:125})[speed],easing:'cubic-bezier(.4,0,1,1)'});
  animation.onfinish=animation.oncancel=()=>ghost.remove()
 }
 function closeTab(t){
@@ -283,7 +284,7 @@ function changeBlink(on){
  if(on&&!motion)changeMotion(true);else updateMotion()
 }
 function navigate(value){
- if(/^(kase|arkion):\/\/updates\/?$/i.test(value.trim())){showUpdates();return}
+ if(/^kase:\/\/updates\/?$/i.test(value.trim())){showUpdates();return}
  const url=toURL(value);
  if(!url){hideFloat();if(value.trim())openPanel(tr('Проверь адрес'),el('p',tr('Введи адрес сайта по HTTP или HTTPS либо поисковый запрос.')));return}
  if(onlyHTTPS&&url.startsWith('http:')&&!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(url)){hideFloat();requestHTTPS(url);return}
@@ -885,42 +886,73 @@ function syncPanel(){
 }
 new ResizeObserver(syncPanel).observe(modal);
 window.addEventListener('resize',syncPanel);
-// The website occupies a native child HWND. Keep the dialog rectangle fixed
-// above it and animate the content inside that rectangle.
-let panelRun=null;
-function panelMotion(closing){
- if(panelRun){panelRun.cancel();panelRun=null}
- box.inert=false;
- if(!effects||matchMedia('(prefers-reduced-motion: reduce)').matches)return null;
- const ms=({fast:185,normal:330,slow:490})[speed];
- const start={opacity:0,transform:modal.classList.contains('compact')?'translateY(-13px) scale(.97)':'translateX(-22px)'};
- const end={opacity:1,transform:'none'};
- panelRun=box.animate(closing?[end,start]:[start,end],{duration:closing?Math.round(ms*.57):ms,easing:closing?'ease-in':'cubic-bezier(.2,.8,.25,1)'});
- return panelRun
+// Unified Apple-style transform + opacity motion for all #panel categories:
+// - .panel-drawer  (side panels + History): symmetric slide from right (20px)
+// - .panel-popover (3-dots menu): top-right scale(0.96) + translateY(-6px)
+// - .panel-modal   (centered dialogs like Edit Site): center scale(0.96) + translateY(8px)
+let panelCloseTimer=0,panelClosing=false,panelEndFn=null;
+function panelCloseMs(){
+ if(!effects||matchMedia('(prefers-reduced-motion: reduce)').matches)return 0;
+ return ({fast:130,normal:165,slow:210})[speed]||165
+}
+function cancelPanelClose(){
+ clearTimeout(panelCloseTimer);panelCloseTimer=0;
+ if(panelEndFn){modal.removeEventListener('animationend',panelEndFn);panelEndFn=null}
+ panelClosing=false;
+ modal.classList.remove('is-closing');
+ document.body.classList.remove('panel-closing');
+ box.inert=false
 }
 function dismissPanel(){
- if(clearing||!modal.open)return;
- const anim=panelMotion(true);
- if(!anim){modal.close();return}
+ if(clearing||!modal.open||panelClosing)return;
+ const ms=panelCloseMs();
+ if(!ms){modal.close();return}
+ panelClosing=true;
  box.inert=true;
- anim.onfinish=()=>{if(panelRun===anim&&modal.open){panelRun=null;box.inert=false;modal.close()}}
+ modal.classList.remove('is-open');
+ modal.classList.add('is-closing');
+ document.body.classList.add('panel-closing');
+ const finish=()=>{
+   if(!panelClosing)return;
+   cancelPanelClose();
+   if(modal.open)modal.close()
+ };
+ panelEndFn=e=>{if(e.target===modal)finish()};
+ modal.addEventListener('animationend',panelEndFn);
+ panelCloseTimer=setTimeout(finish,ms+45)
 }
 function dialog(title,items,side=false,back=null){
+ cancelPanelClose();
  if(title!==tr('Защищённая заметка')){notePending=null;const pn=$('privateNote');if(pn)pn.value=''}
  if(title!==tr('История'))refreshHistory=null;
- hideFloat();modal.classList.toggle('side',side);modal.classList.toggle('compact',title===tr('Меню'));
+ hideFloat();
+ const isPopover=title===tr('Меню');
+ const isHistory=title===tr('История');
+ const isDrawer=!isPopover&&(side||isHistory);
+ modal.classList.toggle('side',side);
+ modal.classList.toggle('compact',isPopover);
+ modal.classList.toggle('panel-popover',isPopover);
+ modal.classList.toggle('panel-drawer',isDrawer);
+ modal.classList.toggle('panel-modal',!isPopover&&!isDrawer);
  $('heading').textContent=title;$('return').hidden=!back;$('return').onclick=back;
  box.replaceChildren(...items);box.scrollTop=0;
  box.inert=false;
- const switching=modal.open;
- if(!modal.open){modal.showModal();updateMotion()}syncPanel();
- if(switching||current.url)panelMotion(false);
- else if(panelRun){panelRun.cancel();panelRun=null}
+ const wasOpen=modal.open;
+ if(!wasOpen){
+   modal.classList.remove('is-open','is-closing');
+   modal.showModal();
+   updateMotion();
+   void modal.offsetWidth;
+   modal.classList.add('is-open')
+ }else{
+   modal.classList.add('is-open')
+ }
+ syncPanel();
  box.inert=false;
 }
 function openPanel(heading,...items){dialog(heading,items)}
 let keepAddressFocus=false;
-modal.onclose=()=>{if(!modal.open){clearTabBackdrop();const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;panelRun?.cancel();panelRun=null;box.inert=false;refreshHistory=null;send('panel-close',keepAddr?0:1);if(!keepAddr)send('show',current.url?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
+modal.onclose=()=>{if(!modal.open){cancelPanelClose();modal.classList.remove('is-open');clearTabBackdrop();const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;refreshHistory=null;send('panel-close',keepAddr?0:1);if(!keepAddr)send('show',current.url?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
 $('dismiss').onclick=dismissPanel;
 modal.oncancel=e=>{e.preventDefault();dismissPanel()};
 modal.onclick=e=>{if(e.target===modal&&!clearing){const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dismissPanel()}};
@@ -953,7 +985,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.5.2';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.5.3';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -1046,7 +1078,7 @@ function submitText(input){
  clearTimeout(suggestTimer);
  const text=input.trim(),url=toURL(text);
  navigate(text);
- if(url&&logOn&&!temporary(current)&&!toURL(text,false)&&bridge&&!/^(?:arkion|kase):/i.test(text)){
+ if(url&&logOn&&!temporary(current)&&!toURL(text,false)&&bridge&&!/^kase:/i.test(text)){
    searches=[{url,title:text,at:Date.now()},...searches.filter((s,i)=>i!==0||s.url!==url||Date.now()-s.at>3000)].slice(0,150);
    setTimeout(()=>save('searches',searches),0)
  }
@@ -1758,25 +1790,16 @@ function paintDetectedBrowsers(bmBox,histBox,tabsBox,extBox){
  }
 }
 
-const DEFAULT_UPDATE_SOURCE='svogliatq/kase';
 let autoUpdateSilent=false;
 function handleUpdateInfo(msg){
  const silent=autoUpdateSilent;autoUpdateSilent=false;
- const st=$('updateStatus'),checkBtn=$('checkUpdate'),instBtn=$('installUpdate'),vBtn=$('versionTab');
+ const st=$('updateStatus'),checkBtn=$('checkUpdate'),instBtn=$('installUpdate'),vBtn=$('versionTab'),hBadge=$('homeUpdateBadge');
  if(checkBtn)checkBtn.disabled=false;
- if(!st)return;
  pendingUpdate=null;
  if(instBtn)instBtn.hidden=true;
  if(vBtn)vBtn.classList.remove('hasUpdate');
- if(msg.status==='unconfigured'){
-   if(silent)return;
-   st.textContent=t3(
-     'Inserisci prima un repository GitHub (es. utente/kase) o un URL HTTPS di release.',
-     'Enter a GitHub repository (e.g. user/kase) or HTTPS release URL first.',
-     'Сначала укажите репозиторий GitHub (например user/kase) или HTTPS-адрес релиза.'
-   );
-   return
- }
+ if(hBadge)hBadge.hidden=true;
+ if(!st)return;
  if(msg.status==='up-to-date'){
    st.textContent=t3(
      `KASE ${msg.current||appVersion} è già aggiornato all'ultima versione.`,
@@ -1791,15 +1814,17 @@ function handleUpdateInfo(msg){
      vBtn.classList.add('hasUpdate');
      vBtn.title=t3(`Aggiornamento KASE ${msg.version} disponibile`,`KASE ${msg.version} update available`,`Доступно обновление KASE ${msg.version}`)
    }
+   if(hBadge){
+     hBadge.textContent=t3(`Aggiorna ${msg.version}`,`Update ${msg.version}`,`Обновить ${msg.version}`);
+     hBadge.title=t3(`Disponibile KASE ${msg.version}`,`KASE ${msg.version} available`,`Доступен KASE ${msg.version}`);
+     hBadge.hidden=false
+   }
    st.textContent=t3(
-     `Disponibile KASE ${msg.version}! ${msg.notes?msg.notes.slice(0,180):'Clicca «Scarica e aggiorna» per installare e riavviare.'}`,
-     `KASE ${msg.version} is available! ${msg.notes?msg.notes.slice(0,180):'Click «Download and update» to install and restart.'}`,
-     `Доступен KASE ${msg.version}! ${msg.notes?msg.notes.slice(0,180):'Нажмите «Скачать и обновить» для установки.'}`
+     `È disponibile la versione ${msg.version}.`,
+     `Version ${msg.version} is available.`,
+     `Доступна версия ${msg.version}.`
    );
    if(instBtn&&pendingUpdate.url){instBtn.hidden=false;instBtn.disabled=false}
-   if(silent){
-     notify(t3(`KASE ${msg.version} disponibile · Clicca ${appVersion} per aggiornare`,`KASE ${msg.version} available · Click ${appVersion} to update`,`Доступен KASE ${msg.version} · Нажмите ${appVersion}`))
-   }
    return
  }
  if(!silent)st.textContent=msg.message||t3('Controllo aggiornamenti non riuscito.','Update check failed.','Не удалось проверить обновления.')
@@ -2465,7 +2490,7 @@ $('searchForm').onsubmit=e=>{e.preventDefault();submitText($('search').value)};
 $('logo').onclick=logoHome;
 $('back').onclick=()=>key('back');$('next').onclick=()=>key('next');$('reload').onclick=()=>key(current.loading?'stop':'reload');
 $('addTab').onclick=()=>key('new');$('motion').onclick=()=>changeMotion(!(motion&&(hairOn||blink||shower)));
-$('custom').onclick=settings;$('settings').onclick=menu;$('privacy').onclick=privacy;$('favorites').onclick=favorites;$('star').onclick=toggleMark;
+$('custom').onclick=()=>settings(2);if($('homeSettings'))$('homeSettings').onclick=()=>settings(0);if($('homeUpdateBadge'))$('homeUpdateBadge').onclick=showUpdates;$('settings').onclick=menu;$('privacy').onclick=privacy;$('favorites').onclick=favorites;$('star').onclick=toggleMark;
 $('notes').onclick=notes;$('recents').onclick=historyPanel;$('clock').onclick=()=>calendar();$('switch').onclick=()=>library('tabs');
 for(const k of ['min','max'])$(k).onclick=()=>send(k);
 $('exit').onclick=()=>{
@@ -2498,19 +2523,12 @@ $('manageApp').onclick=()=>openPanel(tr('Открыть настройки Windo
  button(tr('Отмена'),()=>modal.close()));
 $('playBlink').onclick=()=>window.releasePreview?.(true);
 if($('openImporter'))$('openImporter').onclick=()=>importPanel(false,null);
-if($('updateSource')){
- $('updateSource').value=read('updateSource','')||DEFAULT_UPDATE_SOURCE;
- $('updateSource').onchange=e=>save('updateSource',e.target.value.trim())
-}
 if($('checkUpdate'))$('checkUpdate').onclick=()=>{
- const src=($('updateSource')?.value||'').trim()||DEFAULT_UPDATE_SOURCE;
- if($('updateSource'))$('updateSource').value=src;
- save('updateSource',src);
  autoUpdateSilent=false;
  $('checkUpdate').disabled=true;
  if($('installUpdate'))$('installUpdate').hidden=true;
  if($('updateStatus'))$('updateStatus').textContent=t3('Controllo aggiornamenti in corso…','Checking for updates…','Проверка обновлений…');
- send('update-check',src)
+ send('update-check')
 };
 if($('installUpdate'))$('installUpdate').onclick=()=>{
  if(!pendingUpdate?.url)return;
@@ -2544,9 +2562,6 @@ appearance();resume();engineState();renderQuick();
 if(cleanupFailure)notify(tr('Не удалось очистить сохранённую сессию'));
 send('ready');
 if(bridge){
- setTimeout(()=>{
-   const src=read('updateSource','')||DEFAULT_UPDATE_SOURCE;
-   if(src){autoUpdateSilent=true;send('update-check',src)}
- },6000)
+ setTimeout(()=>{autoUpdateSilent=true;send('update-check')},6000)
 }
 
