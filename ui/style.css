@@ -823,3 +823,20 @@ main.tls-bg #sky{opacity:.42;pointer-events:none}
   border-radius:8px;background:#050506;display:block;pointer-events:none;
 }
 .outfitCard span{line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+
+/* KASE 0.6.2: Download badge & compact popover + Backup JSON actions */
+#downloads{position:relative}
+#downloads.active-dl::after{
+  content:'';
+  position:absolute;
+  top:5px;
+  right:5px;
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--accent);
+  box-shadow:0 0 0 2px #0c0c10;
+  pointer-events:none;
+}
+.backupRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.backupRow .action{min-height:38px;font-size:12.5px;justify-content:center}

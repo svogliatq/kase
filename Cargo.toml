@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
-description = "KASE 0.6.1 — Single-file KASE.exe (UI embedded), Outfit mini-cards, Shield switch nel popover e Ctrl+Shift+T"
+description = "KASE 0.6.2 — Command Palette (Ctrl+K), popover Download ancorato, importa bookmarks.html ed esporta/importa JSON (single-file standalone)"
 
 [dependencies]
 http = "1"

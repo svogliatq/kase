@@ -6,8 +6,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>KASE</title>
 <script src="boot.js"></script>
-<link rel="stylesheet" href="style.css?rev=0601">
-<script src="scene.js?rev=0601" defer></script><script src="i18n.js?rev=0601" defer></script><script src="ui.js?rev=0601" defer></script>
+<link rel="stylesheet" href="style.css?rev=0602">
+<script src="scene.js?rev=0602" defer></script><script src="i18n.js?rev=0602" defer></script><script src="ui.js?rev=0602" defer></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true"><div><img src="logo.png" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
@@ -16,9 +16,9 @@
  <button id="logo" title="KASE · Home" aria-label="Home"><img src="logo.png" alt="KASE"></button>
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
- <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.6.1">0.6.1</button>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.6.2">0.6.2</button>
  <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive"></button>
- <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+Shift+P)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
+ <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+K)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
  <div id="win"><button id="min" data-i="minus" title="Riduci a icona"></button><button id="max" data-i="square" title="Ingrandisci"></button><button id="exit" data-i="x" title="Chiudi finestra"></button></div>
  </div>
@@ -26,7 +26,7 @@
  <button id="back" data-i="back" title="Indietro (Alt+←)"></button><button id="next" data-i="next" title="Avanti (Alt+→)"></button><button id="reload" data-i="reload" title="Ricarica (Ctrl+R)"></button>
  <form id="urlForm"><span id="status" data-i="globe"></span><button type="button" id="certChip" hidden></button><input id="address" aria-label="Barra degli indirizzi" placeholder="Cerca o inserisci un indirizzo" autocomplete="off" spellcheck="false" maxlength="8000"><button type="button" id="scale" title="Zoom" hidden></button><button type="button" id="star" data-i="star" title="Aggiungi ai preferiti (Ctrl+D)"></button></form>
  <button id="netHelp" title="Verifica la connessione a YouTube" data-i="tune" hidden></button><button id="privacy" data-i="shield" title="Privacy"></button>
- <div class="sep"></div><button id="extensionsBtn" data-i="puzzle" title="Estensioni" aria-label="Estensioni"></button><button id="downloads" data-i="download" title="Download (Ctrl+J)" aria-label="Download"></button><button id="favorites" data-i="bookmark" title="Preferiti (Ctrl+Shift+O)"></button><button id="recents" data-i="recent" title="Cronologia (Ctrl+H)"></button><button id="settings" data-i="menu" title="Menu"></button>
+ <div class="sep"></div><button id="extensionsBtn" data-i="puzzle" title="Estensioni" aria-label="Estensioni"></button><button id="downloads" data-i="download" title="Download (Ctrl+J)" aria-label="Download" hidden></button><button id="favorites" data-i="bookmark" title="Preferiti (Ctrl+Shift+O)"></button><button id="recents" data-i="recent" title="Cronologia (Ctrl+H)"></button><button id="settings" data-i="menu" title="Menu"></button>
  </nav>
 </header>
 <div id="suggest" role="listbox" aria-label="Suggerimenti" class="float" hidden></div>
@@ -66,8 +66,8 @@
    <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
-    <h3><img src="word.svg" alt="KASE"> <span>0.6.1</span></h3>
-    <p>Eseguibile standalone (UI embedded anti-404/403), selettore Outfit a mini-card e switch Shield nel popover del lucchetto</p>
+    <h3><img src="word.svg" alt="KASE"> <span>0.6.2</span></h3>
+    <p>Command Palette (Ctrl+K), popover Download ancorato, importa preferiti HTML ed esporta/importa configurazione JSON</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
@@ -84,6 +84,8 @@
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
+    <h4>Command Palette (Ctrl+K), Popover Download &amp; Backup JSON (0.6.2)</h4>
+    <p>Nuova <strong>Command Palette</strong> centrata apribile ovunque con <code>Ctrl+K</code> per cercare istantaneamente tra schede aperte, preferiti, cronologia e azioni rapide (incluso cambio outfit di Luna) con navigazione completa da tastiera. Icona <strong>Download</strong> discreta visibile solo con download attivi o recenti e popover ancorato compatto in stile KASE Fluid. Aggiunti in <em>Impostazioni</em> l'importazione client-side di <code>bookmarks.html</code> con deduplica URL e l'esportazione/importazione JSON di preferiti, whitelist Shield, outfit e preferenze.</p>
     <h4>Single-file standalone, Outfit mini-card &amp; Shield switch (0.6.1)</h4>
     <p>Interfaccia e asset (inclusi gli outfit di Luna) incorporati direttamente in <code>KASE.exe</code> tramite <code>include_bytes!</code>: eliminati per sempre errori 404/403 su qualsiasi percorso o PC. Nuova griglia di 4 mini-card per <strong>Outfit</strong> in <em>Aspetto</em>, switch rapido <strong>Shield attivo su questo sito</strong> nel popover ancorato del lucchetto e riapertura rapida schede chiuse (<code>Ctrl+Shift+T</code>).</p>
     <h4>KASE Shield &amp; Performance Engine (0.6.0)</h4>

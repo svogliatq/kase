@@ -217,7 +217,6 @@ struct KaseApp {
     custom_bg_mem: Arc<Mutex<Option<Vec<u8>>>>,
     ui_ready: bool,
     pending_launch_urls: Vec<String>,
-    reimport_brave_on_ready: bool,
 }
 
 impl KaseApp {
@@ -328,7 +327,6 @@ impl KaseApp {
             custom_bg_mem: Arc::new(Mutex::new(initial_custom_bg)),
             ui_ready: false,
             pending_launch_urls: initial_url.into_iter().collect(),
-            reimport_brave_on_ready: std::env::args().any(|a| a == "--reimport-brave"),
         }
     }
 
@@ -1309,6 +1307,9 @@ impl KaseApp {
                         list.remove(0);
                     }
                 }
+                let _ = proxy_dl_start.send_event(IpcEvent::Internal(json!({
+                    "op": "__dl_started"
+                })));
                 true
             })
             .with_download_completed_handler(move |_dl_url, saved_path, success| {
@@ -1642,6 +1643,22 @@ impl KaseApp {
         event_loop.exit();
     }
 
+    fn send_download_badge(&self) {
+        let (active, total) = self
+            .downloads
+            .lock()
+            .map(|list| {
+                let a = list.iter().filter(|x| x.state == 0).count();
+                (a, list.len())
+            })
+            .unwrap_or((0, 0));
+        self.send_json(json!({
+            "op": "download-badge",
+            "active": active,
+            "total": total
+        }));
+    }
+
     fn handle_downloads_cmd(&self, scope: u64, action: u64, target_id: u64) {
         let list = self.downloads.lock().ok();
         let Some(mut items) = list else {
@@ -1669,6 +1686,8 @@ impl KaseApp {
                 item.state = 2;
             }
         }
+        let active_n = items.iter().filter(|x| x.state == 0).count();
+        let total_n = items.len();
         let records: Vec<Value> = items
             .iter()
             .filter(|x| x.scope == scope)
@@ -1677,6 +1696,12 @@ impl KaseApp {
                 json!([x.id, x.state, x.got, x.total, if can_open { 1 } else { 0 }, x.name])
             })
             .collect();
+        drop(items);
+        self.send_json(json!({
+            "op": "download-badge",
+            "active": active_n,
+            "total": total_n
+        }));
         self.send_json(json!({
             "op": "transfer-batch",
             "scope": scope,
@@ -2623,24 +2648,6 @@ impl KaseApp {
                 for u in pending {
                     self.send_json(json!({ "op": "open-external-url", "url": u }));
                 }
-                if self.reimport_brave_on_ready {
-                    self.reimport_brave_on_ready = false;
-                    let proxy = self.proxy.clone();
-                    std::thread::spawn(move || {
-                        if let Ok(res) = importer::run_import("brave", true, true, true) {
-                            let _ = proxy.send_event(IpcEvent::Internal(json!({
-                                "op": "__import_result",
-                                "ok": true,
-                                "auto": true,
-                                "browser": res.browser_name,
-                                "bookmarks": res.bookmarks.into_iter().map(|e| json!({"title": e.title, "url": e.url})).collect::<Vec<_>>(),
-                                "history": res.history.into_iter().map(|e| json!({"title": e.title, "url": e.url, "at": e.at})).collect::<Vec<_>>(),
-                                "tabs": res.tabs.into_iter().map(|e| json!({"title": e.title, "url": e.url})).collect::<Vec<_>>(),
-                                "note": res.note
-                            })));
-                        }
-                    });
-                }
             }
             "memory-0" => {
                 self.memory_mode = 0;
@@ -2670,7 +2677,7 @@ impl KaseApp {
                 self.memory_mode = 2;
                 self.mem_tick_enabled.store(true, Ordering::Relaxed);
             }
-            "tray-on" | "tray-off" | "tray-it" | "tray-en" | "tray-ru" | "mini-on" | "mini-off" => {}
+            "tray-it" | "tray-en" | "tray-ru" => {}
             _ => {}
         }
     }
@@ -3116,7 +3123,12 @@ impl KaseApp {
             "__dl_blocked" => {
                 self.send_json(json!({ "op": "download-blocked" }));
             }
+            "__dl_started" => {
+                self.send_download_badge();
+                self.send_json(json!({ "op": "transfer-dirty" }));
+            }
             "__dl_done" => {
+                self.send_download_badge();
                 self.send_json(json!({ "op": "transfer-dirty" }));
             }
             "__fullscreen" => {
@@ -3957,7 +3969,7 @@ fn attach_accelerator_handler(
                 (true, false, false, 0x54) => Some("new"),       // Ctrl+T
                 (true, false, false, 0x57) => Some("close"),     // Ctrl+W
                 (true, false, false, 0x4C) => Some("focus"),     // Ctrl+L
-                (true, false, false, 0x4B) if is_chrome => Some("focus"), // Ctrl+K solo su chrome (libero per Discord/Docs)
+                (true, false, false, 0x4B) => Some("commands"),  // Ctrl+K Command Palette
                 (false, false, true, 0x44) => Some("focus"),     // Alt+D
                 (true, true, false, 0x43) => Some("copy-url"),   // Ctrl+Shift+C
                 (true, false, false, 0x52)

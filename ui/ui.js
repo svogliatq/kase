@@ -1045,6 +1045,7 @@ for(const field of [$('address'),$('search')]){
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.query,#address,#suggest'))hideFloat()});
 document.addEventListener('focusin',e=>{if(!e.target.closest('.query,#address,#suggest'))hideFloat()});
 document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='k'){e.preventDefault();commands();return}
  if(e.key==='F5'||((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='r')){e.preventDefault();if(current?.url)key('reload');return}
  if(e.key==='Escape'){
     hideFloat();if(e.target.closest('#engines'))$('provider').focus()
@@ -1170,7 +1171,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.1';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.2';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -1796,8 +1797,7 @@ function shieldPanel(){
    el('h3',t3('Livello KASE Shield','KASE Shield level','Уровень KASE Shield')),
    shieldLevelSelector(()=>shieldPanel()),
    el('p',t3('Blocca pubblicità, tracker, popunder, redirect cross-domain e parametri traccianti prima del download.','Blocks ads, trackers, popunders, cross-domain redirects and tracking parameters before download.','Блокирует рекламу, трекеры, попандеры и редиректы до загрузки.'),'fine'),
-   item('shield',t3('Scudo & Privacy (Impostazioni)','Shield & Privacy (Settings)','Shield и приватность'),()=>settings(4)),
-   item('lock',tr('Приватность и данные'),privacy)
+   item('shield',t3('Scudo & Privacy (Impostazioni)','Shield & Privacy (Settings)','Shield и приватность'),()=>settings(4))
  );
  dialog('KASE Shield',parts,true)
 }
@@ -2140,16 +2140,10 @@ function settings(section=0){
  languageRow.querySelector('select').id='language';
  const loginRow=check(t3('Avvia KASE all\'avvio di Windows','Launch KASE on Windows startup','Запускать KASE при старте Windows'),login,v=>{loginBox.disabled=true;send('autostart-set',v)});
  const loginBox=loginRow.querySelector('input');loginBox.id='loginToggle';loginBox.disabled=!bridge;
- const trayRow=check(tr('Кнопка «−» сворачивает в трей'),trayOn,v=>{
-    trayOn=v;save('trayOn',v);send(v?'tray-on':'tray-off')
- });
- const trayBox=trayRow.querySelector('input');trayBox.id='trayToggle';trayBox.disabled=!bridge;
  const zones={local:tr('Как в Windows'),UTC:'UTC','Europe/Moscow':tr('Москва')};
  for(const z of Intl.supportedValuesOf?.('timeZone')||['Europe/London','Europe/Warsaw','America/New_York','Asia/Tokyo'])zones[z]??=z.replaceAll('_',' ');
  if(zone!=='local')zones[zone]??=zone;
  const rows=[
-    group(languageRow,loginRow,check(tr('Мини-плеер YouTube'),mini,v=>{mini=v;save('mini',v);send(v?'mini-on':'mini-off')})),
-    el('p',tr('Для мини-плеера нужны JavaScript и обычная вкладка. В максимальном режиме он недоступен.'),'fine'),
     group(select(tr('Угол экрана'),{tr:tr('Сверху справа'),tl:tr('Сверху слева'),br:tr('Снизу справа'),bl:tr('Снизу слева')},corner,v=>{corner=v;save('corner',v);applyHome()}),
     select(tr('Часовой пояс'),zones,zone,v=>{zone=v;resetZone();save('zone',zone);clock()}),
     select(tr('Размер поиска'),{small:tr('Компактный'),normal:tr('Обычный'),large:tr('Крупный')},searchSize,v=>{searchSize=v;save('searchSize',v);applyHome()})),
@@ -2158,10 +2152,9 @@ function settings(section=0){
     group(check(tr('Анимации интерфейса'),effects,v=>{effects=v;save('effects',v);applyHome()}),select(tr('Скорость анимаций'),{slow:tr('Медленно'),normal:tr('Обычно'),fast:tr('Быстро')},speed,v=>{speed=v;save('speed',v);applyHome()}),check(tr('Движение волос'),motion&&hairOn,v=>{hairOn=v;save('hairOn',v);if(v)changeMotion(true);else updateMotion();settings(section)}),check(tr('Моргание'),blink&&motion,v=>{changeBlink(v);settings(section)}),check(tr('Звездопад'),shower&&motion,v=>{changeShower(v);settings(section)}),check(tr('Пропускать заставку'),!$('showIntro').checked,skip=>setIntro(!skip)),select(tr('Сила ветра'),{'0.55':tr('Лёгкая'),'1':tr('Обычная'),'1.35':tr('Выразительная')},power,v=>{power=v;save('wind',v);updateMotion()})),
     group(restoreToggle(),select(tr('Поиск'),Object.fromEntries(Object.keys(engines).map(n=>[n,tr(n)])),engine,v=>{engine=v;save('engine',engine);engineState()})),
     item('layers',tr('Быстрый доступ'),()=>shortcutList(()=>settings(1)),quick.length+tr(' из 5')),
-    item('command',tr('Быстрые команды'),commands,'Ctrl+Shift+P'),item('shield',tr('Приватность и данные'),privacy)
+    item('command',tr('Быстрые команды'),()=>commands(false),'Ctrl+K')
  ];
- const [basic,tip,clockRows,theme,motionRows,home,shortcuts,cmd,guard]=rows;
- // Mini-player, tray e avvio automatico arrivano in Roadmap 0.4.0.
+ const [clockRows,theme,motionRows,home,shortcuts,cmd]=rows;
  const [effectsRow,speedRow,hairRow,blinkRow,starsRow,introRow,windRow]=[...motionRows.children];
  const [restore,engineRow]=[...home.children];
  const [accent,zoomRow,timeRow]=[...theme.children];
@@ -2190,6 +2183,47 @@ function settings(section=0){
    [...(shieldState.exceptions||[])],
    next=>{shieldState.exceptions=next;send('shield-set',{exceptions:next});updateShieldButton()}
  );
+ const httpsRow=check(tr('Только HTTPS'),onlyHTTPS,on=>{onlyHTTPS=on;save('onlyHTTPS',on);send(on?'https-on':'https-off')});
+ const memHistRow=check(tr('История только в памяти'),volatileHistory,on=>{
+   if(!on){
+     try{localStorage.setItem('volatileHistory','false')}catch{memHistRow.querySelector('input').checked=true;notify(tr('Не удалось сохранить изменения'));return}
+     visits=[];searches=[];closed=[];volatileHistory=false;lastSaved='';snapshot();return
+   }
+   memHistRow.querySelector('input').checked=false;
+   dialog(tr('Удалить сохранённую историю?'),[el('p',tr('Удалить посещения, запросы и сохранённую сессию? Вкладки останутся открытыми. Пока режим включён, KASE не записывает их адреса для восстановления. Данные сайтов сохраняются отдельно.')),
+   button(tr('Удалить и включить'),()=>{
+     try{localStorage.setItem('volatileHistory','true')}catch{notify(tr('Не удалось сохранить изменения'));return}
+     try{for(const key of ['lastSession','visits','searches'])localStorage.removeItem(key)}
+     catch{notify(tr('Не удалось очистить сохранённую сессию'))}
+     volatileHistory=true;lastSaved='';visits=[];searches=[];closed=[];settings(4)
+   },'action primary'),button(tr('Отмена'),()=>settings(4))],false,()=>settings(4))
+ });
+ memHistRow.querySelector('input').id='volatileHistory';
+ const privacyControls=group(
+   httpsRow,
+   check(tr('Блокировать JavaScript на сайтах'),blockScripts,on=>{blockScripts=on;save('blockScripts',on);send(on?'scripts-block':'scripts-allow')}),
+   check(tr('Подсказки из локальных данных'),hints,on=>{hints=on;save('hints',on);hideFloat()}),
+   check(tr('Помнить закрытые вкладки'),undo,on=>{undo=on;save('undo',on);if(!on)closed=[]}),
+   memHistRow
+ );
+ const clearDataBtn=button(tr('Очистить данные сайтов'),()=>{
+   const confirm=button(tr('Очистить'),()=>{
+     clearing=true;confirm.disabled=true;cancel.disabled=true;confirm.textContent=tr('Очистка…');
+     preservedBeforeClear={};
+     try{
+       for(let i=0;i<localStorage.length;i++){
+         const k=localStorage.key(i);
+         if(k&&!['visits','searches','lastSession','devices'].includes(k))preservedBeforeClear[k]=localStorage.getItem(k);
+       }
+     }catch{preservedBeforeClear=null}
+     send('clear')
+   },'action primary');
+   const cancel=button(tr('Отмена'),()=>settings(4));
+   openPanel(tr('Очистить данные?'),el('p',tr('Вкладки сайтов закроются. Удалятся файлы cookie, кэш, история и сохранённые сеансы сайтов. Закладки, наборы, список чтения, заметки и настройки останутся.')),confirm,cancel)
+ });
+ clearDataBtn.id='wipe';clearDataBtn.disabled=!bridge;
+ const startIncognitoBtn=button(tr('Режим инкогнито'),()=>key('private'),'action');
+ startIncognitoBtn.prepend(icon('mask'));
  const note=(ru,en)=>el('p',local(ru,en),'fine');
  const reset=idx=>{
    const b=button(local('Сбросить раздел','Reset section'),()=>{
@@ -2224,21 +2258,30 @@ function settings(section=0){
  }
  outfitRow.append(outfitCards);
  const importBtn=item('download',t3('Importa da altri browser','Import from other browsers','Импорт из других браузеров'),()=>importPanel(false,()=>settings(0)),t3('Rilevamento automatico','Auto-detect','Автопоиск'));
+ const backupCard=el('div','','set');
+ backupCard.append(el('strong',t3('Backup e ripristino configurazione','Backup & restore configuration','Резервное копирование настроек')));
+ const backupRow=el('div','','backupRow');
+ backupRow.append(
+   button(t3('Esporta JSON','Export JSON','Экспорт JSON'),exportConfigJson,'action'),
+   button(t3('Importa JSON','Import JSON','Импорт JSON'),importConfigJsonFile,'action')
+ );
+ const importHtmlBtn=button(t3('Importa preferiti (bookmarks.html)','Import bookmarks (bookmarks.html)','Импорт закладок (bookmarks.html)'),importBookmarksHtmlFile,'action');
+ backupCard.append(backupRow,importHtmlBtn,el('p',t3('Include preferiti, whitelist KASE Shield, outfit di Luna e preferenze principali.','Includes bookmarks, KASE Shield whitelist, Luna outfit and main preferences.','Включает закладки, исключения Shield, образ и основные настройки.'),'fine'));
  const panels=[
-  [defaults,importBtn,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],
+  [defaults,importBtn,backupCard,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],
   [heading('Поиск и часы'),group(engineRow,clockRows.children[2],timeRow,clockRows.children[0],clockRows.children[1]),shortcuts,cmd,reset(1)],
   [preview,group(accent,zoomRow,customBgRow,outfitRow,select(t3('Barra delle schede','Tab bar style','Панель вкладок'),{shrink:t3('Adattive','Adaptive','Адаптивные'),scroll:t3('Scorrevoli','Scrollable','Прокрутка')},tabMode,v=>{tabMode=v;save('tabMode',v);applyTabMode()})),reset(2)],
   [heading('Интерфейс'),group(effectsRow,speedRow),heading('Портрет и фон'),group(fpsControl(),hairRow,windRow,blinkRow,starsRow),reset(3)],
-  [shieldCounter,el('h3',t3('Livello KASE Shield','KASE Shield level','Уровень KASE Shield')),shieldLevelSelector(()=>settings(4)),shieldControls,shieldExBox,guard,note('Уровень защиты, HTTPS, блокировка трекеров, JavaScript и очистка истории.','Protection level, HTTPS, tracker blocking, JavaScript and history controls.')],
+  [shieldCounter,el('h3',t3('Livello KASE Shield','KASE Shield level','Уровень KASE Shield')),shieldLevelSelector(()=>settings(4)),shieldControls,shieldExBox,el('h3',t3('Privacy e dati','Privacy & data','Приватность и данные')),privacyControls,startIncognitoBtn,clearDataBtn],
   [devices,item('tune',local('Выбрать микрофон в Windows','Choose microphone in Windows'),()=>send('sound-input')),note('В разделе «Ввод» выбери устройство записи. Это общий выбор Windows. Вкладку с голосовым чатом затем обнови.','Select the system input device in Sound, then reload your voice chat tab.')],
-  [memory,sleepExBox,note('Неактивные вкладки могут приостанавливаться. Звук, мини-плеер и выданный доступ к устройствам исключаются.','Inactive tabs may sleep. Audio, mini-player and device grants are excluded.')],
-  [el('strong','KASE '+appVersion),item('spark',tr('Что нового'),showUpdates),el('p',t3('Controlla e installa gli aggiornamenti direttamente nella pagina Aggiornamenti.','Check and install updates directly from the Updates page.','Проверяйте и устанавливайте обновления прямо на странице обновлений.'),'fine')]
+  [memory,sleepExBox,note('Неактивные вкладки могут приостанавливаться. Звук, мини-плеер и выданный доступ к устройствам исключаются.','Inactive tabs may sleep. Audio, mini-player and device grants are excluded.')]
  ];
  const nav=el('div','','settingsNav'),sheet=el('div','','settingsPage'),query=el('input','','settingsSearch');
  query.type='search';query.placeholder=local('Найти настройку','Find a setting');query.setAttribute('aria-label',query.placeholder);
  const glyph=['tune','home','spark','play','shield','lock','command','recent'];
- const keys=panels.map((items,i)=>[titles[i],...items.map(n=>n.textContent),['startup avvio lingua predefinito browser запуск язык основной по умолчанию default browser HTTP HTTPS','orologio ora ricerca fuso часы время поиск','colore tema zoom ritratto цвет тема','capelli vento battito meteore velocità волос','cookies privacy sicurezza javascript https приватность','fotocamera microfono audio permessi камера звук microphone camera','memoria ram risparmio память оперативка','versione aggiornamenti версия version'][i]].join(' ').toLowerCase());
+ const keys=titles.map((t,i)=>i<panels.length?[t,...panels[i].map(n=>n.textContent),['startup avvio lingua predefinito browser запуск язык основной по умолчанию default browser HTTP HTTPS','orologio ora ricerca fuso часы время поиск','colore tema zoom ritratto цвет тема','capelli vento battito meteore velocità волос','cookies privacy sicurezza javascript https приватность','fotocamera microfono audio permessi камера звук microphone camera','memoria ram risparmio память оперативка'][i]].join(' ').toLowerCase():(t+' versione aggiornamenti версия version').toLowerCase());
  function choose(i){
+   if(i===7){showUpdates();return}
    section=i;sheet.replaceChildren(el('strong',titles[i],'categoryTitle'),...panels[i]);
    if(i===0&&bridge){refreshDefault()}
    [...nav.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
@@ -2255,6 +2298,138 @@ function settings(section=0){
  dialog(tr('Настроить'),[query,nav,sheet],true);choose(section>=0&&section<panels.length?section:0)
 
 }
+function importBookmarksHtmlFile(){
+ const inp=document.createElement('input');
+ inp.type='file';inp.accept='.html,.htm,text/html';
+ inp.onchange=async()=>{
+   const file=inp.files?.[0];if(!file)return;
+   try{
+     const text=await file.text();
+     const doc=new DOMParser().parseFromString(text,'text/html');
+     const links=[...doc.querySelectorAll('a[href]')];
+     const seen=new Set(marks.map(m=>m.url));
+     let added=0;
+     for(const a of links){
+       const raw=a.getAttribute('href')||'';
+       const u=safeURL(raw);
+       if(!u||seen.has(u))continue;
+       seen.add(u);
+       const title=(a.textContent||'').trim().slice(0,200)||hostname(u);
+       marks.push({url:u,title});
+       added++;
+       if(marks.length>=2000)break
+     }
+     if(added>0){save('marks',marks);render()}
+     notify(added>0
+       ?t3('Importati '+added+' preferiti da HTML','Imported '+added+' bookmarks from HTML','Импортировано закладок: '+added)
+       :t3('Nessun nuovo preferito trovato nel file HTML','No new bookmarks found in HTML file','Новых закладок в файле не найдено'))
+   }catch{
+     notify(t3('Impossibile leggere il file bookmarks.html','Unable to read bookmarks.html','Не удалось прочитать файл bookmarks.html'))
+   }
+ };
+ inp.click()
+}
+function exportConfigJson(){
+ try{
+   const payload={
+     app:'KASE',
+     version:appVersion,
+     exportedAt:new Date().toISOString(),
+     marks:marks.slice(0,2000),
+     shield:{
+       level:shieldState.level,
+       block3pCookies:!!shieldState.block3pCookies,
+       hideCookieBanners:!!shieldState.hideCookieBanners,
+       stripTrackingParams:!!shieldState.stripTrackingParams,
+       antiFingerprint:!!shieldState.antiFingerprint,
+       exceptions:[...(shieldState.exceptions||[])]
+     },
+     lunaOutfit,
+     preferences:{
+       tone,zoom,fpsMode,discardMins,sleepMins,sleepExceptions:[...sleepExceptions],
+       tabMode,language,engine,onlyHTTPS,effects,speed,hairOn,blink,shower,wind:power,
+       showClock,corner,searchSize,restoreMode
+     }
+   };
+   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+   const url=URL.createObjectURL(blob);
+   const a=document.createElement('a');
+   a.href=url;a.download='kase-config.json';
+   document.body.append(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),1500);
+   notify(t3('Configurazione esportata (kase-config.json)','Configuration exported (kase-config.json)','Настройки экспортированы (kase-config.json)'))
+ }catch{
+   notify(t3('Esportazione configurazione non riuscita','Configuration export failed','Ошибка экспорта настроек'))
+ }
+}
+function importConfigJsonFile(){
+ const inp=document.createElement('input');
+ inp.type='file';inp.accept='.json,application/json';
+ inp.onchange=async()=>{
+   const file=inp.files?.[0];if(!file)return;
+   try{
+     const data=JSON.parse(await file.text());
+     if(!data||typeof data!=='object')throw new Error('invalid');
+     if(Array.isArray(data.marks)){
+       const seen=new Set(marks.map(m=>m.url));
+       for(const m of data.marks){
+         const u=safeURL(m?.url||'');
+         if(!u||seen.has(u))continue;
+         seen.add(u);
+         marks.push({url:u,title:String(m?.title||hostname(u)).slice(0,200)});
+         if(marks.length>=2000)break
+       }
+       save('marks',marks)
+     }
+     if(data.shield&&typeof data.shield==='object'){
+       const sh={};
+       if(typeof data.shield.level==='number')sh.level=Math.max(0,Math.min(2,Math.round(data.shield.level)));
+       if(typeof data.shield.block3pCookies==='boolean')sh.block3pCookies=data.shield.block3pCookies;
+       if(typeof data.shield.hideCookieBanners==='boolean')sh.hideCookieBanners=data.shield.hideCookieBanners;
+       if(typeof data.shield.stripTrackingParams==='boolean')sh.stripTrackingParams=data.shield.stripTrackingParams;
+       if(typeof data.shield.antiFingerprint==='boolean')sh.antiFingerprint=data.shield.antiFingerprint;
+       if(Array.isArray(data.shield.exceptions)){
+         sh.exceptions=[...new Set(data.shield.exceptions.map(normDomainClient).filter(Boolean))].sort()
+       }
+       Object.assign(shieldState,sh);
+       send('shield-set',sh);
+       updateShieldButton()
+     }
+     if(typeof data.lunaOutfit==='string'&&LUNA_OUTFITS[data.lunaOutfit]){
+       applyLunaOutfit(data.lunaOutfit)
+     }
+     const p=data.preferences;
+     if(p&&typeof p==='object'){
+       if(['moon','ice','iris','rose'].includes(p.tone)){tone=p.tone;save('tone',tone)}
+       if(['normal','large','close'].includes(p.zoom)){zoom=p.zoom;save('zoom',zoom)}
+       if(typeof p.fpsMode==='string'){setFpsMode(p.fpsMode,true)}
+       if([0,5,10,30].includes(Number(p.discardMins))){discardMins=Number(p.discardMins);save('discardMins',discardMins);send('config-discard',discardMins)}
+       if([0,1,5,15].includes(Number(p.sleepMins))){sleepMins=Number(p.sleepMins);save('sleepMins',sleepMins)}
+       if(Array.isArray(p.sleepExceptions)){sleepExceptions=[...new Set(p.sleepExceptions.map(normDomainClient).filter(Boolean))].sort();save('sleepExceptions',sleepExceptions)}
+       send('config-sleep',sleepMins,sleepExceptions);
+       if(['shrink','scroll'].includes(p.tabMode)){tabMode=p.tabMode;save('tabMode',tabMode);applyTabMode()}
+       if(typeof p.engine==='string'&&engines[p.engine]){engine=p.engine;save('engine',engine);engineState()}
+       if(typeof p.onlyHTTPS==='boolean'&&protection!=='2'){onlyHTTPS=p.onlyHTTPS;save('onlyHTTPS',onlyHTTPS);send(onlyHTTPS?'https-on':'https-off')}
+       if(typeof p.effects==='boolean'){effects=p.effects;save('effects',effects)}
+       if(['slow','normal','fast'].includes(p.speed)){speed=p.speed;save('speed',speed)}
+       if(typeof p.hairOn==='boolean'){hairOn=p.hairOn;save('hairOn',hairOn)}
+       if(typeof p.blink==='boolean'){blink=p.blink;save('blink',blink)}
+       if(typeof p.shower==='boolean'){shower=p.shower;save('shower',shower)}
+       if(['0.55','1','1.35'].includes(String(p.wind))){power=String(p.wind);save('wind',power)}
+       if(typeof p.showClock==='boolean'){showClock=p.showClock;save('clock',showClock);clock()}
+       if(['tr','tl','br','bl'].includes(p.corner)){corner=p.corner;save('corner',corner)}
+       if(['small','normal','large'].includes(p.searchSize)){searchSize=p.searchSize;save('searchSize',searchSize)}
+       if(['restore_and_new_tab','restore_session','new_tab'].includes(p.restoreMode)){restoreMode=p.restoreMode;save('restoreMode',restoreMode)}
+       appearance();applyHome();updateMotion();render();
+       if(['it','en','ru'].includes(p.language)&&p.language!==language)changeLanguage(p.language)
+     }
+     notify(t3('Configurazione importata con successo','Configuration imported successfully','Настройки успешно импортированы'))
+   }catch{
+     notify(t3('File di configurazione JSON non valido','Invalid JSON configuration file','Некорректный JSON-файл настроек'))
+   }
+ };
+ inp.click()
+}
 let transferTimer,transferScope=-1,transferBatch=[];
 function requestTransfers(){
  clearTimeout(transferTimer);
@@ -2267,7 +2442,13 @@ function downloads(){
  const list=el('div');list.id='fileList';
  const info=el('p',tr(transferScope?'Только для этой вкладки':'За этот сеанс браузера'),'fine');
  const error=el('p','','fileError');error.id='fileError';error.hidden=true;
- dialog(tr('Загрузки'),[info,error,list],true);
+ const anchor=(!$('downloads').hidden?$('downloads'):$('settings')).getBoundingClientRect();
+ const popW=Math.min(352,Math.max(240,window.innerWidth-24));
+ const x=Math.max(12,Math.min(Math.round(anchor.right-popW),window.innerWidth-popW-12));
+ const y=Math.max(56,Math.min(Math.round(anchor.bottom+8),window.innerHeight-200));
+ modal.style.setProperty('--site-x',x+'px');
+ modal.style.setProperty('--site-y',y+'px');
+ dialog(tr('Загрузки'),[info,error,list],false,null,'site');
  list.append(el('p',tr('Чтение…'),'emptyFiles'));requestTransfers()
 }
 $('downloads').onclick=downloads;
@@ -2314,7 +2495,7 @@ function menu(){
   item('plus',tr('Новая обычная вкладка'),()=>{modal.close();goHome(true)},'Ctrl+T'),
   item('mask',tr('Режим инкогнито'),()=>key('private'),'Ctrl+Shift+N'),
   item('layers',tr('Управление вкладкой'),()=>tabTools(current)),
-  item('command',tr('Быстрые команды'),commands,'Ctrl+Shift+P'),
+  item('command',tr('Быстрые команды'),()=>commands(false),'Ctrl+K'),
   item('folder',tr('Наборы вкладок'),tabSets,sessions.length||''),
   item('book',tr('Читать позже'),readLater,readQueue.length||''),
   item('bookmark',tr('Закладки'),favorites,'Ctrl+Shift+O'),
@@ -2322,8 +2503,8 @@ function menu(){
   item('download',tr('Загрузки'),downloads,'Ctrl+J'),
   item('puzzle',t3('Estensioni','Extensions','Расширения'),extensionsPanel),
   item('layers',t3('Importa da altri browser','Import from other browsers','Импорт из браузеров'),()=>importPanel(false,menu)),
-  item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),item('note',tr('Заметки'),notes),item('tune',tr('Настроить'),settings),
-  item('shield',tr('Приватность'),privacy),item('spark',tr('Обновления'),showUpdates,appVersion)
+  item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),item('note',tr('Заметки'),notes),item('tune',tr('Настроить'),()=>settings(0)),
+  item('shield',tr('Приватность'),()=>settings(4)),item('spark',tr('Обновления'),showUpdates,appVersion)
  ];
  if(closed.length)rows.splice(3,0,item('reopen',tr('Вернуть вкладку'),reopen,'Ctrl+Shift+T'));
 
@@ -2332,88 +2513,10 @@ function menu(){
 function requestHTTPS(url){
  const a=[el('p',tr('Включён режим «Только HTTPS». KASE остановил переход на HTTP-страницу.'))];
  if(url)a.push(button(tr('Попробовать HTTPS'),()=>navigate(url.replace(/^http:/,'https:')),'action primary'));
- a.push(button(tr('Настройки приватности'),privacy));
+ a.push(button(tr('Настройки приватности'),()=>settings(4)));
  openPanel(tr('Переход остановлен'),...a)
 }
-function privacy(){
- const hero=el('div','','trust');
- const badge=el('div','','crest');badge.append(icon('shield'));
- const slogan=el('strong',tr('Приватность в KASE'));
- hero.append(badge,slogan,el('p',tr('KASE — новый браузер для современного интернета. Каждый день мы работаем над тем, чтобы лучше защищать твои данные и помогать тебе оставлять меньше следов в сети.')));
- const start=button(tr('Режим инкогнито'),()=>key('private'),'action primary');
- start.prepend(icon('mask'));start.id='privateStart';
- const httpsRow=check(tr('Только HTTPS'),onlyHTTPS,on=>{onlyHTTPS=on;save('onlyHTTPS',on);send(on?'https-on':'https-off')});
- httpsRow.querySelector('input').disabled=protection==='2';
- const level=select(tr('Уровень защиты'),{'0':tr('Стандартный'),'1':tr('Усиленный'),'2':tr('Максимальный')},protection,v=>{
-    const apply=()=>{
-       try{localStorage.setItem('protection',JSON.stringify(v))}
-       catch{privacy();box.prepend(el('p',tr('Не удалось сохранить изменения'),'fileError'));return}
-       protection=v;send('protect-'+v);
-       onlyHTTPS=v==='2'||read('onlyHTTPS',true);send(onlyHTTPS?'https-on':'https-off');privacy()
-    };
-    if(v!=='2'||protection==='2'){apply();return}
-    level.querySelector('select').value=protection;
-    const limits=el('div','','guardLimits');
-    for(const [glyph,label] of [['download','Все новые загрузки файлов'],['layers','Всплывающие окна и новые вкладки, открываемые сайтами'],['globe','Переходы по HTTP и отключение режима «Только HTTPS»'],['pause','Мини-плеер YouTube'],['shield',local('Новые запросы камеры и микрофона','New camera and microphone requests')]]){
-       const line=el('div');line.append(icon(glyph),el('span',tr(label)));limits.append(line)
-    }
-    const ok=button(tr('Включить защиту'),apply,'action primary');ok.id='confirmMax';
-    const cancel=button(tr('Отмена'),privacy);cancel.id='cancelMax';
-    dialog(tr('Максимальная защита'),[el('strong',tr('После включения будут недоступны')),limits,el('p',tr('Мини-плеер закроется. Некоторые сайты могут работать не полностью. Уже открытые страницы и начатые загрузки останутся.'),'fine'),ok,cancel],false,privacy);
-    cancel.focus({preventScroll:true})
- });
- level.querySelector('select').id='guardLevel';
- const memory=check(tr('История только в памяти'),volatileHistory,on=>{
-    if(!on){
-       try{localStorage.setItem('volatileHistory','false')}catch{memory.querySelector('input').checked=true;notify(tr('Не удалось сохранить изменения'));return}
-       visits=[];searches=[];closed=[];volatileHistory=false;lastSaved='';snapshot();return
-    }
-    memory.querySelector('input').checked=false;
-    dialog(tr('Удалить сохранённую историю?'),[el('p',tr('Удалить посещения, запросы и сохранённую сессию? Вкладки останутся открытыми. Пока режим включён, KASE не записывает их адреса для восстановления. Данные сайтов сохраняются отдельно.')),
-    button(tr('Удалить и включить'),()=>{
-      try{localStorage.setItem('volatileHistory','true')}catch{notify(tr('Не удалось сохранить изменения'));return}
-      try{for(const key of ['lastSession','visits','searches'])localStorage.removeItem(key)}
-      catch{notify(tr('Не удалось очистить сохранённую сессию'))}
-      volatileHistory=true;lastSaved='';visits=[];searches=[];closed=[];privacy()
-    },'action primary'),button(tr('Отмена'),privacy)],false,privacy)
- });
- memory.querySelector('input').id='volatileHistory';
- const controls=group(
-    httpsRow,
-    check(tr('Блокировать JavaScript на сайтах'),blockScripts,on=>{blockScripts=on;save('blockScripts',on);send(on?'scripts-block':'scripts-allow')}),
-    el('p',tr('Применяется при следующей загрузке страницы. Видео и интерактивные сайты могут перестать работать.'),'fine'),
-    check(tr('Подсказки из локальных данных'),hints,on=>{hints=on;save('hints',on);hideFloat()}),
-    check(tr('Помнить закрытые вкладки'),undo,on=>{undo=on;save('undo',on);if(!on)closed=[]}),memory
- );
-const clear=button(tr('Очистить данные сайтов'),()=>{
-   const confirm=button(tr('Очистить'),()=>{
-     clearing=true;confirm.disabled=true;cancel.disabled=true;confirm.textContent=tr('Очистка…');
-     preservedBeforeClear={};
-     try{
-       for(let i=0;i<localStorage.length;i++){
-         const k=localStorage.key(i);
-         if(k&&!['visits','searches','lastSession','devices'].includes(k))preservedBeforeClear[k]=localStorage.getItem(k);
-       }
-     }catch{preservedBeforeClear=null}
-     send('clear')
-   },'action primary');
-   const cancel=button(tr('Отмена'),privacy);
-   openPanel(tr('Очистить данные?'),el('p',tr('Вкладки сайтов закроются. Удалятся файлы cookie, кэш, история и сохранённые сеансы сайтов. Закладки, наборы, список чтения, заметки и настройки останутся.')),confirm,cancel)
- });
- clear.id='wipe';clear.disabled=!bridge;
- const explain=el('details'),summary=el('summary',tr('Что хранится и где'));
- explain.append(summary,
-  el('p',tr('Поисковые запросы получает выбранный поисковик. Сайты и WebView2 могут обрабатывать сетевые данные. Своего сборщика аналитики у KASE нет.')),
-  el('p',tr('Вкладки в режиме инкогнито используют отдельный профиль WebView2 и общие между собой файлы cookie. KASE не добавляет эти адреса в историю, наборы и списки закрытых страниц. Загрузки, заметки и сохранённые вручную закладки остаются на устройстве.')),
-  el('p',tr('«Только HTTPS» останавливает новые переходы на HTTP-страницы. Уже загруженные страницы остаются открытыми. Камера и микрофон доступны с разрешения на HTTPS-сайтах вне максимального режима. Геолокация заблокирована.')),
-  el('p',tr('История только в памяти приостанавливает восстановление вкладок. После отключения режима история в памяти очищается, а открытые обычные вкладки снова сохраняются, если включено восстановление.')),
-  el('p',tr('Для возврата вкладок до 12 адресов хранятся в памяти до выхода. Отключение этой функции сразу очищает список.'))
- );
- dialog(tr('Приватность'),[hero,start,el('p',tr('В режиме инкогнито KASE не сохраняет историю посещений. Сайты по-прежнему видят твой IP-адрес.'),'fine'),group(level),
-  el('p',tr('Проверку репутации сайтов и файлов выполняет SmartScreen, если он доступен и включён в Windows. Фоновые загрузки запрещены.')+
-   (protection==='0'?'':' '+tr(protection==='1'?'Фильтр блокирует ряд трекеров и проверяет расширение и заявленный тип загрузки. Это не антивирус.':'Только HTTPS и фильтр трекеров. Загрузки, новые окна сайтов и мини-плеер отключены.')),'fine'),controls,
-  item('recent',tr('История KASE'),historyPanel,logOn?tr('Включена'):tr('Выключена')),explain,clear],true)
-}
+function privacy(){settings(4)}
 function toggleMute(t){
  if(t.url&&t.audioSupported!==false)send('mute',t.id,t.muted?0:1);
 }
@@ -2510,41 +2613,68 @@ function viewSet(g){
  for(const v of g.entries)nodes.push(row(v.title,()=>{if(add(!!current.privateTab))navigate(v.url)},null,hostname(v.url)));
  dialog(tr('Набор вкладок'),nodes,true,tabSets)
 }
-function commands(){
- const f=el('input'),list=el('div','','list');f.type='text';f.placeholder=tr('Найди команду или вкладку');
- const choices=[
-  ['plus',current.privateTab?tr('Ещё одна вкладка инкогнито'):tr('Новая вкладка'),()=>key('new'),'Ctrl+T'],
-  ['mask',tr('Режим инкогнито'),()=>key('private'),'Ctrl+Shift+N'],
+function commands(tabsOnly=false){
+ const onlyTabs=tabsOnly===true;
+ const f=el('input'),list=el('div','','list');f.type='text';f.placeholder=onlyTabs?t3('Cerca tra le schede aperte…','Search open tabs…','Поиск по открытым вкладкам…'):t3('Cerca schede, preferiti, cronologia o comandi…','Search tabs, bookmarks, history or commands…','Поиск вкладок, закладок, истории и команд…');
+ const choices=[];
+ if(onlyTabs){
+  tabs.forEach((t,i)=>choices.push(['globe',t.title||hostname(t.url),()=>{modal.close();current=t;showTab()},i<8?'Ctrl+'+(i+1):t3('Scheda','Tab','Вкладка'),t.url]));
+ }else{
+  choices.push(
+  ['plus',current.privateTab?tr('Ещё одна вкладка инкогнито'):tr('Новая вкладка'),()=>{modal.close();key('new')},'Ctrl+T'],
+  ['tune',t3('Impostazioni','Settings','Настройки'),()=>settings(0),''],
+  ['shield','KASE Shield',shieldPanel,''],
+  ['download',tr('Загрузки'),downloads,'Ctrl+J'],
+  ['mask',tr('Режим инкогнито'),()=>{modal.close();key('private')},'Ctrl+Shift+N'],
+  ['spark',t3('Cambia outfit Luna: Default','Switch Luna outfit: Default','Образ Луны: Default'),()=>{applyLunaOutfit('default');modal.close();notify('Outfit: Default')},'Outfit'],
+  ['spark',t3('Cambia outfit Luna: Lace','Switch Luna outfit: Lace','Образ Луны: Lace'),()=>{applyLunaOutfit('lace');modal.close();notify('Outfit: Lace')},'Outfit'],
+  ['spark',t3('Cambia outfit Luna: Choker','Switch Luna outfit: Choker','Образ Луны: Choker'),()=>{applyLunaOutfit('choker');modal.close();notify('Outfit: Choker')},'Outfit'],
+  ['spark',t3('Cambia outfit Luna: Techwear','Switch Luna outfit: Techwear','Образ Луны: Techwear'),()=>{applyLunaOutfit('techwear');modal.close();notify('Outfit: Techwear')},'Outfit'],
   ['pin',current.pinned?tr('Открепить вкладку'):tr('Закрепить вкладку'),()=>pin(current)],
-  ['copy',tr('Дублировать вкладку'),()=>duplicate(current)],
-  ['layers',tr('Все вкладки'),()=>library('tabs'),'Ctrl+Shift+A'],
+  ['copy',tr('Дублировать вкладку'),()=>{modal.close();duplicate(current)}],
+  ['layers',tr('Все вкладки'),()=>commands(true),'Ctrl+Shift+A'],
   ['folder',tr('Наборы вкладок'),tabSets],['book',tr('Читать позже'),readLater,'Ctrl+Shift+B'],
   ['bookmark',tr('Закладки'),favorites,'Ctrl+Shift+O'],['recent',tr('История'),historyPanel,'Ctrl+H'],
-  ['spark',tr('Обновления'),showUpdates,appVersion],['shield',tr('Приватность'),privacy],['tune',tr('Движение волос и оформление'),()=>settings(3)],['note',tr('Заметки'),notes],
+  ['spark',tr('Обновления'),showUpdates,appVersion],['lock',tr('Приватность'),()=>settings(4)],['note',tr('Заметки'),notes],
   ['search',tr('Короткие команды поиска'),searchTips]
- ];
- if(closed.length)choices.unshift(['reopen',tr('Вернуть вкладку'),reopen,'Ctrl+Shift+T']);
- if(current.url)choices.unshift(['mute',current.muted?tr('Включить звук'):tr('Выключить звук'),()=>{toggleMute(current);modal.close()},'Ctrl+M']);
- tabs.forEach((t,i)=>choices.push(['globe',t.title,()=>{current=t;showTab()},i<8?'Ctrl+'+(i+1):tr('Вкладка'),t.url]));
+  );
+  if(closed.length)choices.unshift(['reopen',tr('Вернуть вкладку'),()=>{modal.close();reopen()},'Ctrl+Shift+T']);
+  if(current.url)choices.unshift(['mute',current.muted?tr('Включить звук'):tr('Выключить звук'),()=>{toggleMute(current);modal.close()},'Ctrl+M']);
+  tabs.forEach((t,i)=>choices.push(['globe',t.title||hostname(t.url),()=>{modal.close();current=t;showTab()},i<8?'Ctrl+'+(i+1):t3('Scheda','Tab','Вкладка'),t.url]));
+  const seenUrls=new Set();
+  for(const m of marks.slice(0,80)){
+    if(!m?.url||seenUrls.has(m.url))continue;
+    seenUrls.add(m.url);
+    choices.push(['bookmark',m.title||hostname(m.url),()=>{modal.close();if(add(!!current.privateTab))navigate(m.url)},t3('Preferito','Bookmark','Закладка'),m.url])
+  }
+  for(const v of visits.slice(0,80)){
+    if(!v?.url||seenUrls.has(v.url))continue;
+    seenUrls.add(v.url);
+    choices.push(['recent',v.title||hostname(v.url),()=>{modal.close();if(add(!!current.privateTab))navigate(v.url)},t3('Cronologia','History','История'),v.url])
+  }
+ }
  let selected=0;
  function mark(){
-   const buttons=[...list.children];
+   const buttons=[...list.children].filter(n=>n.tagName==='BUTTON');
    buttons.forEach((b,i)=>b.classList.toggle('highlight',i===selected));buttons[selected]?.scrollIntoView({block:'nearest'})
  }
  function refresh(){
    const q=f.value.toLowerCase().trim();selected=0;list.replaceChildren();
-   for(const [key,name,fn,tip='',url='']of choices){
-     if((name+' '+tip+' '+url).toLowerCase().includes(q)){
-       const b=item(key,'',fn,tip);b.children[0].after(el('span',name));list.append(b)
+   let count=0;
+   for(const [k,name,fn,tip='',url='']of choices){
+     if(!q||(name+' '+tip+' '+url).toLowerCase().includes(q)){
+       const b=item(k,'',fn,tip);b.children[0].after(el('span',name));list.append(b);
+       if(++count>=40)break
      }
    }
    if(!list.children.length)list.append(el('p',tr('Совпадений нет.')));mark()
  }
  f.oninput=refresh;f.onkeydown=e=>{
-   if(e.key==='Enter'){e.preventDefault();list.children[selected]?.click();return}
-   if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=list.children.length;selected=(selected+n+(e.key==='ArrowDown'?1:-1))%n;mark()}
+   const buttons=[...list.children].filter(n=>n.tagName==='BUTTON');
+   if(e.key==='Enter'){e.preventDefault();buttons[selected]?.click();return}
+   if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=buttons.length;if(n){selected=(selected+n+(e.key==='ArrowDown'?1:-1))%n;mark()}}
  };
- dialog(tr('Быстрые команды'),[f,list],false);refresh();f.focus()
+ dialog(t3('Command Palette','Command Palette','Команды')+' · Ctrl+K',[f,list],false);refresh();f.focus()
 }
 function searchTips(){
  const rows=[el('p',tr('Введи короткую команду и запрос в адресную строку или на главной. Поиск откроется на выбранном сайте.'))];
@@ -2606,7 +2736,7 @@ function key(cmd){
  case 'list':favorites();break;
  case 'history':historyPanel();break;
  case 'downloads':downloads();break;
- case 'switch':library('tabs');break;
+ case 'switch':commands(true);break;
  case 'reopen':reopen();break;
  case 'cycle':case 'prev':if(!tabs.length){goHome(false);break}if(isHome(current)){current=cmd==='cycle'?tabs[0]:tabs.at(-1);showTab();break}current=tabs[(tabs.indexOf(current)+(cmd==='cycle'?1:-1)+tabs.length)%tabs.length];showTab();break;
  case 'home':goHome(false);break;
@@ -2775,6 +2905,12 @@ function handleKaseMessage(msg){
    if(!modal.open||!$('fileList')||+msg.scope!==transferScope)return;
    transferBatch=Array.isArray(msg.items)?msg.items:[];paintFiles();return
  }
+ if(op==='download-badge'){
+   const active=+msg.active||0,total=+msg.total||0;
+   const dlBtn=$('downloads');
+   if(dlBtn){dlBtn.hidden=total===0&&active===0;dlBtn.classList.toggle('active-dl',active>0)}
+   return
+ }
  if(op==='transfer-dirty'){requestTransfers();return}
  if(op==='transfer-end'){if(modal.open&&$('fileList'))paintFiles();return}
  if(op==='file-error'){if($('fileError')){const err=$('fileError');err.hidden=false;err.textContent=tr('Не удалось открыть файл. Проверь, что он не перемещён.')}return}
@@ -2866,7 +3002,7 @@ $('logo').onclick=logoHome;
 $('back').onclick=()=>key('back');$('next').onclick=()=>key('next');$('reload').onclick=()=>key(current.loading?'stop':'reload');
 $('addTab').onclick=()=>key('new');$('motion').onclick=()=>changeMotion(!(motion&&(hairOn||blink||shower)));
 $('custom').onclick=()=>settings(2);if($('homeSettings'))$('homeSettings').onclick=()=>settings(0);if($('homeUpdateBadge'))$('homeUpdateBadge').onclick=showUpdates;$('settings').onclick=menu;$('privacy').onclick=shieldPanel;$('favorites').onclick=favorites;$('star').onclick=toggleMark;
-$('notes').onclick=notes;$('recents').onclick=historyPanel;$('clock').onclick=()=>calendar();$('switch').onclick=()=>library('tabs');
+$('notes').onclick=notes;$('recents').onclick=historyPanel;$('clock').onclick=()=>calendar();$('switch').onclick=()=>commands(true);
 for(const k of ['min','max'])$(k).onclick=()=>send(k);
 $('exit').onclick=()=>{
  const hasIncognito=tabs.some(t=>temporary(t)&&t.url);
