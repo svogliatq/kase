@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 use serde_json::{json, Value};
 
@@ -349,7 +350,7 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
              $extract = '{stage_s}\\extracted'\n\
              Expand-Archive -LiteralPath '{pkg_s}' -DestinationPath $extract -Force\n\
              $newExe = Get-ChildItem -Path $extract -Recurse -Filter 'KASE.exe' | Select-Object -First 1\n\
-             if ($newExe) {{ for ($i=0; $i -lt 5; $i++) {{ try {{ Copy-Item -LiteralPath $newExe.FullName -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }} }}\n\
+             if ($newExe) {{ for ($i=0; $i -lt 20; $i++) {{ try {{ Copy-Item -LiteralPath $newExe.FullName -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }} }}\n\
              $newUi = Get-ChildItem -Path $extract -Recurse -Directory -Filter 'ui' | Select-Object -First 1\n\
              if ($newUi) {{ New-Item -ItemType Directory -Path '{dir_s}\\ui' -Force | Out-Null; Copy-Item -Path ($newUi.FullName + '\\*') -Destination '{dir_s}\\ui\\' -Recurse -Force }}\n\
              {icon_refresh}\
@@ -360,7 +361,7 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
             "$pidToWait = {pid}\n\
              $waited = 0\n\
              while ((Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) -and $waited -lt 120) {{ Start-Sleep -Milliseconds 250; $waited++ }}\n\
-             for ($i=0; $i -lt 5; $i++) {{ try {{ Copy-Item -LiteralPath '{pkg_s}' -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }}\n\
+             for ($i=0; $i -lt 20; $i++) {{ try {{ Copy-Item -LiteralPath '{pkg_s}' -Destination '{exe_s}' -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }}\n\
              {icon_refresh}\
              Start-Process -FilePath '{exe_s}' -WorkingDirectory '{dir_s}'\n"
         )
@@ -368,18 +369,22 @@ pub fn download_and_schedule_update(download_url: &str, expected_sha256: &str) -
 
     fs::write(&script_path, script).map_err(|e| e.to_string())?;
 
-    Command::new("powershell.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&script_path)
-        .spawn()
+    let spawn_updater = |flags: u32| {
+        Command::new("powershell.exe")
+            .creation_flags(flags)
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&script_path)
+            .spawn()
+    };
+    spawn_updater(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| spawn_updater(CREATE_NO_WINDOW))
         .map_err(|e| e.to_string())?;
 
     Ok(())
