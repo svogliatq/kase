@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2021"
-description = "KASE 0.5.3 — animazioni coerenti KASE Fluid, fix chiusura pannelli, fix salto sfondo Home al restore e updater 1-clic (Rust + WebView2)"
+description = "KASE 0.6.0 — KASE Shield (ads, tracker, anti-redirect, privacy, anti-fingerprinting) & Performance Engine (Rust + WebView2)"
 
 [dependencies]
 http = "1"

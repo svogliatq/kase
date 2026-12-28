@@ -22,7 +22,7 @@ Piano evolutivo di **KASE** (Rust + WebView2) dalla `0.5.1` alla `1.0.0`, manten
 - **Fix clic sul logo "Kase" in alto a sinistra** e pulsante Home non distruttivo (nuova scheda/Home esistente dal logo, `returnUrl` ripristinabile con Indietro da Home).
 - **Fix siti chiari (Pinterest/Vinted)** con sfondo tab opaco `(255, 255, 255, 255)` + verifica DRM/OAuth/PDF.
 - **Logo "K" pulito in barra schede** (`ui/mark.svg` allineato a `kase.ico` senza bordo grigio) + cursori nativi Windows.
-- **Importazione browser opt-in** (copia sicura SQLite/WAL/SHM/Bookmarks/Sessions a browser aperti) con rilevamento dinamico di tutti i browser Chromium presenti sul PC + tutti i profili Firefox (rimosso elenco fisso incoerente di 4 nomi).
+- **Importazione browser opt-in** (copia sicura SQLite/WAL/SHM/Bookmarks/Sessions a browser aperti) con rilevamento dinamico dei profili locali installati sul PC.
 
 ## v0.5.3 — Animazioni KASE Fluid, Polish UI & Updater 1-clic (Completata)
 - **Unificazione animazioni apertura/chiusura** usando solo `transform` + `opacity` (curve KASE Fluid `cubic-bezier(0.22, 1, 0.36, 1)` in apertura e `cubic-bezier(0.4, 0, 1, 1)` in chiusura; eliminati slittamenti e compressioni testo su Cronologia, Modifica sito, 3 puntini e pannelli).
@@ -31,15 +31,11 @@ Piano evolutivo di **KASE** (Rust + WebView2) dalla `0.5.1` alla `1.0.0`, manten
 - **Aggiornamento 1-clic**: repository predefinito `svogliatq/kase` (`releases/latest` + fallback automatico `releases.atom`) con sorgente manuale spostata nelle opzioni avanzate facoltative.
 - **Audit zero `backdrop-filter: blur()`**, micro-rifinitura schede/Home K e verifica live a raffica multi-frame.
 
-## v0.6.0 — Velocità Pura & Adblocker (Prima release pubblica)
-- **Adblocker nativo in Rust a zero-allocazioni** (`KASE Shell` / `KASE Guard`).
-- **Lazy Restore all'avvio + avvio di default su Home a destra** (con 3 opzioni in Impostazioni e salto diretto su link esterni).
-- **Profilo `Veloce` / `Eco`** (`--optimize-for-size` opzionale solo in `Eco`) + taglio `overlay` in idle + pulsante «Libera RAM ora».
-- **Icona audio + Mute tab in 1 clic**.
-- **URL Cleaner** (`utm_*`, `fbclid`, `gclid`, `si`).
-- **Bangs locali** (`!yt`, `!g`, `!w`, `!gh`, `!rd`).
-- **Blocco silenzioso popup notifiche**.
-- **Gestione crash scheda (`ProcessFailed`)**.
+## v0.6.0 — KASE Shield & Performance Engine (Completata)
+- **KASE Shield nativo in Rust (`WebResourceRequested` + `document_start`)**: blocco ads, tracker, popunder e telemetria prima del download con liste compatte in memoria (`binary_search`), guardia anti-popup e anti-redirect cross-domain (focus anti-casinò/streaming), filtro cosmetico leggero su banner/player video, icona Scudo con contatore live in barra indirizzi, toggle rapido per dominio e 3 livelli (*Disattivato* / *Standard* / *Aggressivo*).
+- **Privacy, Cookie & Anti-Fingerprinting**: blocco cookie di terze parti configurabile, occultamento leggero banner cookie senza loop continui sul DOM, pulizia automatica parametri traccianti URL (navigazione e `Ctrl+Shift+C`), Referrer `strict-origin-when-cross-origin` e anti-fingerprinting conservativo deterministico (Canvas, AudioContext, WebGL, `navigator`).
+- **Performance Engine**: Tab Sleeping (`1 / 5 / 15 min / Mai`) e Tab Discarding configurabili con eccezioni per audio attivo e domini esclusi, tetto cache disco/media (`--disk-cache-size=104857600`, `--media-cache-size=52428800`), pulizia cache volatili alla chiusura e stabilità testo **KASE Fluid**.
+- **Impostazioni Scudo & Privacy**: sezione dedicata coerente con lo stile minimale di KASE, lasciando intatti Aggiornamenti 1-clic e layout Home della `0.5.3`.
 
 ## v0.7.0 — Multi-Finestra, Tab Tear-Off & Temi
 - **Architettura multi-finestra nello stesso processo** (`Ctrl+N`, `ICoreWebView2Environment` condiviso).

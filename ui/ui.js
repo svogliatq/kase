@@ -138,6 +138,9 @@ function send(...args){
  else if(cmd==='set-default-browser')payload={cmd};
  else if(cmd==='config-fps')payload={cmd,fps:String(args[1]||'30')};
  else if(cmd==='config-discard')payload={cmd,mins:+args[1]};
+ else if(cmd==='config-sleep')payload={cmd,mins:args[1],exceptions:args[2]};
+ else if(cmd==='shield-set')payload=Object.assign({cmd},args[1]||{});
+ else if(cmd==='shield-toggle-site')payload={cmd,host:String(args[1]||''),reload:args[2]!==false};
  else if(cmd==='discard')payload={cmd,id:+args[1]};
  else if(cmd==='pin')payload={cmd,id:+args[1],pinned:+args[2]};
  else if(cmd==='overlay-suggest')payload={cmd,left:+args[1],top:+args[2],width:+args[3],title:String(args[4]||''),items:Array.isArray(args[5])?args[5]:[],pick:+args[6],seq:+args[7]};
@@ -145,7 +148,7 @@ function send(...args){
  else if(cmd==='copy-text')payload={cmd,text:String(args[1]||'')};
  try{_wryIpc.postMessage(JSON.stringify(payload))}catch{}
 }
-const engines={Google:'https://www.google.com/search?q=',DuckDuckGo:'https://duckduckgo.com/?q=','Brave Search':'https://search.brave.com/search?q=',Startpage:'https://www.startpage.com/sp/search?query=',Bing:'https://www.bing.com/search?q=',Яндекс:'https://ya.ru/search/?text='};
+const engines={Google:'https://www.google.com/search?q=',DuckDuckGo:'https://duckduckgo.com/?q=',Startpage:'https://www.startpage.com/sp/search?query=',Qwant:'https://www.qwant.com/?q=',Bing:'https://www.bing.com/search?q=',Яндекс:'https://ya.ru/search/?text='};
 const defaults=[['YouTube','https://www.youtube.com/','youtube'],['Telegram','https://web.telegram.org/','telegram'],['VK','https://vk.com/','vk'],['GitHub','https://github.com/','github']];
 const FPS_STEPS=['off','15','24','30','60','120','max'];
 let fpsMode=read('fpsMode','30');
@@ -154,6 +157,52 @@ let lastActiveFps=read('lastActiveFps','30');
 if(!FPS_STEPS.includes(lastActiveFps)||lastActiveFps==='off')lastActiveFps='30';
 let discardMins=Number(read('discardMins',10));
 if(![0,5,10,30].includes(discardMins))discardMins=10;
+let sleepMins=Number(read('sleepMins',5));
+if(![0,1,5,15].includes(sleepMins))sleepMins=5;
+let sleepExceptions=Array.isArray(read('sleepExceptions',[]))?read('sleepExceptions',[]):[];
+let shieldState={level:1,block3pCookies:true,hideCookieBanners:true,stripTrackingParams:true,antiFingerprint:true,exceptions:[],totalBlocked:0};
+const tabShieldCounts=new Map();
+function normDomainClient(raw){
+ let s=String(raw||'').trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0].split(':')[0].replace(/^\.+|\.+$/g,'').replace(/^www\./,'');
+ if(!s||s.length>253||(!s.includes('.')&&s!=='localhost')||!/^[a-z0-9.-]+$/.test(s))return '';
+ return s
+}
+function isShieldExcluded(host){
+ const h=normDomainClient(host);if(!h)return false;
+ return (shieldState.exceptions||[]).some(ex=>h===ex||h.endsWith('.'+ex))
+}
+function stripTrackingParamsClient(raw){
+ if(!shieldState.level||!shieldState.stripTrackingParams)return raw;
+ try{
+  const u=new URL(raw);
+  if(u.protocol!=='http:'&&u.protocol!=='https:')return raw;
+  if(isShieldExcluded(u.hostname))return raw;
+  const p=u.pathname.toLowerCase();
+  if(/\/(oauth|authorize|signin|login)/.test(p))return raw;
+  const bad=new Set(['fbclid','gclid','dclid','gbraid','wbraid','msclkid','yclid','mc_cid','mc_eid','igshid','si','twclid','ttclid','li_fat_id','epik','mkt_tok','vero_id','_hsenc','_hsmi','oly_enc_id','oly_anon_id','ref_src','ref_url','spm']);
+  let changed=false;
+  for(const k of [...u.searchParams.keys()]){
+   const kl=k.toLowerCase();
+   if(kl.startsWith('utm_')||bad.has(kl)){u.searchParams.delete(k);changed=true}
+  }
+  return changed?u.toString():raw
+ }catch{return raw}
+}
+function updateShieldButton(){
+ const btn=$('privacy');if(!btn)return;
+ const host=current&&safeURL(current.url)?hostname(current.url):'';
+ const disabled=shieldState.level===0||(!!host&&isShieldExcluded(host));
+ const count=current&&current.id?Number(tabShieldCounts.get(current.id)||0):0;
+ btn.classList.toggle('shield-off',disabled);
+ btn.classList.toggle('active',temporary(current)||(!disabled&&count>0));
+ btn.dataset.count=(!disabled&&count>0)?(count>99?'99+':String(count)):'0';
+ btn.title=disabled
+  ?t3('KASE Shield disattivato','KASE Shield off','KASE Shield отключён')
+  :t3('KASE Shield · '+count+' bloccati su questa pagina','KASE Shield · '+count+' blocked on this page','KASE Shield · заблокировано: '+count);
+ const livePage=$('shieldPageCount'),liveTot=$('shieldTotalCount');
+ if(livePage)livePage.textContent=String(count);
+ if(liveTot)liveTot.textContent=String(shieldState.totalBlocked||0)
+}
 let quick=read('quick',defaults.slice()),marks=read('marks',[]),engine=read('engine','Google'),motion=fpsMode!=='off'&&read('motion',!matchMedia('(prefers-reduced-motion: reduce)').matches),showClock=read('clock',true);
 if(!motion)fpsMode='off';
 let shower=read('shower',!matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -245,6 +294,53 @@ function closeTab(t){
  if(!tabs.length){const prevSaved=lastSaved;goHome(false);clearTimeout(snapTimer);snapTimer=0;if(!volatileHistory&&restoreOn&&prevSaved){lastSaved=prevSaved;try{localStorage.setItem('lastSession',prevSaved)}catch{}}return}
  if(current===t){current=tabs[Math.min(i,tabs.length-1)];showTab()}else renderTabs()
 }
+function isCertIssue(issue){
+ return !!(issue&&(issue.certError||(issue.reason>=1&&issue.reason<=5)))
+}
+function tlsReasonText(reason){
+ const map={
+   1:t3('Il certificato non corrisponde al nome del dominio richiesto.','The certificate does not match the requested domain name.','Сертификат не соответствует имени домена.'),
+   2:t3('Il certificato di sicurezza del sito è scaduto o non ancora valido.','The site security certificate has expired or is not yet valid.','Срок действия сертификата безопасности истёк.'),
+   3:t3('Il certificato client richiesto contiene errori.','The required client certificate contains errors.','Клиентский сертификат содержит ошибки.'),
+   4:t3('Il certificato di sicurezza del sito è stato revocato.','The site security certificate has been revoked.','Сертификат безопасности сайта был отозван.'),
+   5:t3('Il certificato di sicurezza non è valido o non è attendibile (es. autofirmato).','The security certificate is invalid or untrusted (e.g. self-signed).','Сертификат безопасности недействителен или ненадёжен.')
+ };
+ return map[reason]||t3('Impossibile verificare l\'identità crittografica di questo sito.','Unable to verify the cryptographic identity of this site.','Не удалось проверить сертификат безопасности сайта.')
+}
+function renderTlsError(){
+ const page=$('tlsErrorPage'),mainEl=document.querySelector('main');
+ if(!page||!mainEl)return;
+ const activeCert=!current.updates&&!!current.url&&isCertIssue(current.issue);
+ mainEl.classList.toggle('tls-bg',activeCert);
+ page.hidden=!activeCert;
+ if(!activeCert){page.replaceChildren();return}
+ const host=hostname(current.url)||current.url;
+ const reason=Number(current.issue?.reason)||5;
+ const card=el('div','','tlsCard');
+ const head=el('div','','tlsHead');
+ const ic=el('div','','tlsIcon');ic.append(icon('alert'));
+ head.append(ic,el('h2',t3('Connessione non sicura','Connection not secure','Небезопасное соединение')));
+ const dom=el('div',host,'tlsDomain');
+ const desc=el('p',tlsReasonText(reason));
+ const acts=el('div','','tlsActions');
+ if(current.back){
+   acts.append(
+     button(t3('Indietro','Go back','Назад'),()=>key('back'),'action primary'),
+     button(t3('Torna alla Home','Back to Home','На главную'),()=>goHome(false),'action')
+   )
+ }else{
+   acts.append(button(t3('Torna alla Home','Back to Home','На главную'),()=>goHome(false),'action primary'))
+ }
+ const det=el('details','','tlsDetails');
+ det.append(
+   el('summary',t3('Dettagli tecnici','Technical details','Технические подробности')),
+   el('p',t3('Indirizzo: ','URL: ','Адрес: ')+current.url),
+   el('p',t3('Codice errore TLS/SSL: ','TLS/SSL error code: ','Код ошибки TLS/SSL: ')+'WEB_ERROR_'+reason),
+   el('p',t3('Per proteggere i tuoi dati, KASE mantiene sempre attiva la validazione dei certificati TLS/SSL senza bypass a 1 clic.','To protect your data, KASE enforces strict TLS/SSL certificate validation with no 1-click bypass.','Для защиты данных KASE всегда проверяет сертификаты TLS/SSL без обхода в 1 клик.'))
+ );
+ card.append(head,dom,desc,acts,det);
+ page.replaceChildren(card)
+}
 function showTab(){
  if(modal.open)modal.close();
  $('search').value=current.draft||'';$('address').blur();
@@ -255,7 +351,8 @@ function showTab(){
     current.lazy=false;current.discarded=false;current.restoring=true;current.loading=true;
     send(current.compat?'compat':current.privateTab?'private':'go',current.id,current.url);render(true);return
  }
- send('activate',current.url?current.id:0);render(true);if(current.issue)connectionDialog(current);
+ const hideForTls=isCertIssue(current.issue);
+ send('activate',(!hideForTls&&current.url)?current.id:0);render(true);if(current.issue&&!hideForTls)connectionDialog(current);
 }
 function focusHomeSearch(){
  const elSearch=$('search');
@@ -430,11 +527,25 @@ function changeShower(on){
 }
 $('showerToggle').onchange=e=>changeShower(e.target.checked);
 let motionState='',winOccluded=false,winFocused=true,hasCustomBg=false,customBgSeq=0;
+const LUNA_OUTFITS={default:'luna.webp',lace:'outfits/luna_lace.webp',choker:'outfits/luna_choker.webp',techwear:'outfits/luna_techwear.webp'};
+let lunaOutfit=read('lunaOutfit','default');
+if(!LUNA_OUTFITS[lunaOutfit])lunaOutfit='default';
+function lunaOutfitSrc(){return LUNA_OUTFITS[lunaOutfit]||'luna.webp'}
+function applyLunaOutfit(key){
+ lunaOutfit=LUNA_OUTFITS[key]?key:'default';
+ save('lunaOutfit',lunaOutfit);
+ if(!hasCustomBg){
+   const artEl=$('art');
+   if(artEl){artEl.onerror=()=>{artEl.src='luna.webp'};artEl.src=lunaOutfitSrc()}
+ }
+ const sel=$('lunaOutfitSelect');
+ if(sel){sel.value=lunaOutfit;sel.disabled=hasCustomBg}
+}
 function applyCustomBg(has){
  hasCustomBg=!!has;
  const root=document.documentElement;
  root.classList.toggle('has-custom-bg',hasCustomBg);
- const url=hasCustomBg?'custom-bg?t='+Date.now():'luna.webp';
+ const url=hasCustomBg?'custom-bg?t='+Date.now():lunaOutfitSrc();
  const artEl=$('art');
  if(artEl){
    artEl.onerror=hasCustomBg?()=>{if(hasCustomBg)applyCustomBg(false)}:null;
@@ -444,6 +555,8 @@ function applyCustomBg(has){
  else root.style.removeProperty('--custom-bg-url');
  const resetBtn=$('customBgReset');
  if(resetBtn){resetBtn.disabled=!hasCustomBg;resetBtn.hidden=!hasCustomBg}
+ const outfitSel=$('lunaOutfitSelect');
+ if(outfitSel)outfitSel.disabled=hasCustomBg;
  updateMotion()
 }
 async function processCustomBgFile(file){
@@ -586,21 +699,34 @@ function render(force=false){
  const onHome=isHome(current);
  $('logo').classList.toggle('active',onHome);
  $('logo').setAttribute('aria-current',onHome?'page':'false');
- document.querySelector('main').hidden=updates||!!current.url;deviceState();if(prompts.size)showPrompt();
+ const activeTls=!updates&&!!current.url&&isCertIssue(current.issue);
+ document.querySelector('main').hidden=updates||(!!current.url&&!activeTls);deviceState();if(prompts.size)showPrompt();
  $('updatesPage').hidden=!updates;
+ renderTlsError();
  $('autoBlink').checked=blink&&motion;
  if(updates&&force)window.releasePreview?.();
  renderTabs();
  if(force||document.activeElement!==$('address'))$('address').value=displayURL();
  const curExt=isExtURL(current.url);
+ const certBad=isCertIssue(current.issue);
+ const insecureHttp=!certBad&&!current.issue&&!current.loading&&!!current.url&&current.url.startsWith('http:')&&!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(current.url);
  setGlyph('status',current.issue?'alert':current.loading||!current.url?'globe':curExt?'puzzle':current.url.startsWith('https:')?'lock':'alert');
- $('status').title=current.issue?tr('Ошибка подключения'):current.loading?tr('Соединение…'):current.updates?tr('Обновления'):!current.url?tr('Главная'):curExt?t3('Estensione','Extension','Расширение'):current.url.startsWith('https:')?'HTTPS':'HTTP';
+ $('status').classList.toggle('insecure',certBad||insecureHttp);
+ $('urlForm').classList.toggle('insecure',certBad||insecureHttp);
+ const chip=$('certChip');
+ if(chip){
+   chip.hidden=!(certBad||insecureHttp);
+   chip.textContent=certBad?t3('Certificato non sicuro','Insecure certificate','Небезопасный сертификат'):t3('Non sicuro','Not secure','Не защищено');
+   chip.title=certBad?t3('Errore certificato TLS/SSL · Clicca per dettagli','TLS/SSL certificate error · Click for details','Ошибка сертификата TLS/SSL'):t3('Connessione HTTP non cifrata','Unencrypted HTTP connection','Незашифрованное соединение HTTP');
+ }
+ $('status').title=certBad?t3('Errore certificato TLS/SSL','TLS/SSL certificate error','Ошибка сертификата TLS/SSL'):current.issue?tr('Ошибка подключения'):current.loading?tr('Соединение…'):current.updates?tr('Обновления'):!current.url?tr('Главная'):curExt?t3('Estensione','Extension','Расширение'):current.url.startsWith('https:')?'HTTPS':'HTTP';
  $('hiddenMode').hidden=!current.privateTab;
  $('address').placeholder=current.privateTab?tr('Режим инкогнито'):tr('Поиск или адрес сайта');
  $('search').placeholder=current.privateTab?tr('Поиск или адрес сайта в режиме инкогнито'):tr('Введите запрос или адрес сайта');
  $('scale').hidden=!current.url||!current.zoom||current.zoom===100;
  $('scale').textContent=(current.zoom||100)+'%';
  $('privacy').classList.toggle('active',temporary(current));
+ updateShieldButton();
  $('netHelp').hidden=!isYouTube(current.url);
  $('back').disabled=!current.back;$('next').disabled=!current.next;
  $('reload').disabled=!current.url;setGlyph('reload',current.loading?'x':'reload');$('reload').title=current.loading?tr('Остановить'):tr('Обновить');
@@ -610,13 +736,53 @@ function render(force=false){
 }
 $('status').setAttribute('role','button');
 $('status').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('status').click()}};
-$('status').onclick=()=>{
+function openSitePopover(anchorEl){
  if(!safeURL(current.url))return;
- const u=new URL(current.url),parts=[el('strong',u.origin,'exactOrigin')];
- if(/(^|\.)xn--/.test(u.hostname))parts.push(el('p',tr('Международное имя показано в формате Punycode. Проверь написание домена.')));
- parts.push(el('p',u.protocol==='https:'?tr('HTTPS не гарантирует, что владельцу сайта можно доверять.'):tr('HTTP без шифрования. Не вводи личные данные.')));
- openPanel(tr('Адрес сайта'),...parts)
-};
+ const u=new URL(current.url);
+ const host=normDomainClient(u.hostname)||u.hostname;
+ const certBad=isCertIssue(current.issue);
+ const isHttps=u.protocol==='https:'&&!certBad;
+ const statusRow=el('div','',certBad||!isHttps?'siteStatusRow insecure':'siteStatusRow');
+ statusRow.append(
+   el('strong',host),
+   el('span',certBad?t3('Certificato non sicuro','Insecure certificate','Небезопасный'):isHttps?t3('Connessione HTTPS','HTTPS secure','Защищено HTTPS'):t3('Non sicuro (HTTP)','Not secure (HTTP)','Не защищено'),certBad||!isHttps?'siteBadge insecure':'siteBadge')
+ );
+ const parts=[statusRow];
+ if(/(^|\.)xn--/.test(u.hostname))parts.push(el('p',tr('Международное имя показано в формате Punycode. Проверь написание домена.'),'fine'));
+ if(certBad){
+   parts.push(el('p',tlsReasonText(Number(current.issue?.reason)||5),'fine'));
+ }else{
+   parts.push(el('p',isHttps?t3('Connessione cifrata TLS/SSL attiva per questo dominio.','Encrypted TLS/SSL connection active for this domain.','Шифрованное соединение TLS/SSL активно.'):tr('HTTP без шифрования. Не вводи личные данные.'),'fine'));
+ }
+ if(host){
+   const excluded=isShieldExcluded(host);
+   const shBtn=item('shield',excluded?t3('Riattiva KASE Shield su questo sito','Enable KASE Shield on this site','Включить KASE Shield'):t3('Disattiva KASE Shield su questo sito','Disable KASE Shield on this site','Отключить KASE Shield'),()=>{
+     send('shield-toggle-site',host,true);
+     if(excluded)shieldState.exceptions=shieldState.exceptions.filter(x=>x!==host);
+     else if(!shieldState.exceptions.includes(host))shieldState.exceptions=[...shieldState.exceptions,host].sort();
+     updateShieldButton();
+     dismissPanel()
+   },excluded?t3('Off','Off','Выкл'):t3('Attivo','On','Вкл'));
+   parts.push(shBtn)
+ }
+ if(isHttps&&!temporary(current)){
+   parts.push(item('lock',local('Разрешения сайтов','Site permissions'),()=>devicePanel()))
+ }
+ const qa=el('div','','siteQuickActions');
+ if(current.back)qa.append(button(t3('Torna indietro','Go back','Назад'),()=>{modal.close();key('back')},'action'));
+ qa.append(button(t3('Torna alla Home','Back to Home','На главную'),()=>{modal.close();goHome(false)},certBad?'action primary':'action'));
+ parts.push(qa);
+
+ const ref=(anchorEl||$('status')).getBoundingClientRect();
+ const popW=Math.min(352,Math.max(240,window.innerWidth-24));
+ const x=Math.max(12,Math.min(Math.round(ref.left),window.innerWidth-popW-12));
+ const y=Math.max(56,Math.min(Math.round(ref.bottom+8),window.innerHeight-180));
+ modal.style.setProperty('--site-x',x+'px');
+ modal.style.setProperty('--site-y',y+'px');
+ dialog(certBad?t3('Connessione non sicura','Connection not secure','Небезопасное соединение'):tr('Адрес сайта'),parts,false,null,'site')
+}
+$('status').onclick=()=>openSitePopover($('status'));
+if($('certChip'))$('certChip').onclick=()=>openSitePopover($('certChip'));
 function toggleMark(confirmed=false){
  if(!safeURL(current.url))return;
  const i=marks.findIndex(m=>m.url===current.url);
@@ -921,19 +1087,22 @@ function dismissPanel(){
  modal.addEventListener('animationend',panelEndFn);
  panelCloseTimer=setTimeout(finish,ms+45)
 }
-function dialog(title,items,side=false,back=null){
+function dialog(title,items,side=false,back=null,mode=''){
  cancelPanelClose();
  if(title!==tr('Защищённая заметка')){notePending=null;const pn=$('privateNote');if(pn)pn.value=''}
  if(title!==tr('История'))refreshHistory=null;
  hideFloat();
- const isPopover=title===tr('Меню');
- const isHistory=title===tr('История');
- const isDrawer=!isPopover&&(side||isHistory);
- modal.classList.toggle('side',side);
+ const isSite=mode==='site';
+ const isPopover=!isSite&&title===tr('Меню');
+ const isHistory=!isSite&&title===tr('История');
+ const isDrawer=!isSite&&!isPopover&&(side||isHistory);
+ modal.classList.toggle('side',side&&!isSite);
  modal.classList.toggle('compact',isPopover);
+ modal.classList.toggle('panel-site',isSite);
  modal.classList.toggle('panel-popover',isPopover);
  modal.classList.toggle('panel-drawer',isDrawer);
- modal.classList.toggle('panel-modal',!isPopover&&!isDrawer);
+ modal.classList.toggle('panel-modal',!isSite&&!isPopover&&!isDrawer);
+ if(!isSite){modal.style.removeProperty('--site-x');modal.style.removeProperty('--site-y')}
  $('heading').textContent=title;$('return').hidden=!back;$('return').onclick=back;
  box.replaceChildren(...items);box.scrollTop=0;
  box.inert=false;
@@ -952,7 +1121,8 @@ function dialog(title,items,side=false,back=null){
 }
 function openPanel(heading,...items){dialog(heading,items)}
 let keepAddressFocus=false;
-modal.onclose=()=>{if(!modal.open){cancelPanelClose();modal.classList.remove('is-open');clearTabBackdrop();const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;refreshHistory=null;send('panel-close',keepAddr?0:1);if(!keepAddr)send('show',current.url?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
+modal.onclose=()=>{if(!modal.open){cancelPanelClose();modal.classList.remove('is-open','panel-site');modal.style.removeProperty('--site-x');modal.style.removeProperty('--site-y');clearTabBackdrop();const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;refreshHistory=null;send('panel-close',keepAddr?0:1);const hideForTls=isCertIssue(current.issue);if(!keepAddr)send('show',(!hideForTls&&current.url)?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
+window.addEventListener('resize',()=>{if(modal.open&&modal.classList.contains('panel-site'))modal.close()});
 $('dismiss').onclick=dismissPanel;
 modal.oncancel=e=>{e.preventDefault();dismissPanel()};
 modal.onclick=e=>{if(e.target===modal&&!clearing){const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dismissPanel()}};
@@ -985,7 +1155,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.5.3';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.0';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -1485,6 +1655,22 @@ function defaultResult(state){
 }
 
 function extraSettings(){
+ const sleepRow=select(
+   t3('Sospensione schede (Tab Sleeping)','Tab Sleeping','Сон неактивных вкладок'),
+   {
+     '1':t3('Dopo 1 min','After 1 min','Через 1 мин'),
+     '5':t3('Dopo 5 min','After 5 min','Через 5 мин'),
+     '15':t3('Dopo 15 min','After 15 min','Через 15 мин'),
+     '0':t3('Mai','Never','Никогда')
+   },
+   String(sleepMins),
+   v=>{
+     sleepMins=Number(v);
+     save('sleepMins',sleepMins);
+     send('config-sleep',sleepMins,sleepExceptions)
+   }
+ );
+ sleepRow.querySelector('select').id='sleepMode';
  const discardRow=select(
    t3('Scarica schede inattive','Unload inactive tabs','Выгружать неактивные вкладки'),
    {
@@ -1501,7 +1687,104 @@ function extraSettings(){
    }
  );
  discardRow.querySelector('select').id='memoryMode';
- return [group(discardRow),item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),browserCard()]
+ const sleepExBox=domainListEditor(
+   t3('Domini esclusi da Tab Sleeping','Domains excluded from Tab Sleeping','Исключения сна вкладок'),
+   sleepExceptions,
+   next=>{sleepExceptions=next;save('sleepExceptions',next);send('config-sleep',sleepMins,next)}
+ );
+ return [group(sleepRow,discardRow),sleepExBox,item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),browserCard()]
+}
+function domainListEditor(title,items,onChange){
+ const wrap=el('div','','set');
+ wrap.append(el('strong',title));
+ const row=el('div','','domainAddRow');
+ const inp=el('input');inp.type='text';inp.placeholder='es. twitch.tv';
+ const chips=el('div','','domainChips');
+ const draw=()=>{
+   chips.replaceChildren();
+   if(!items.length){chips.append(el('p',t3('Nessun dominio escluso.','No excluded domains.','Нет исключённых доменов.'),'fine'));return}
+   for(const d of items){
+     const chip=el('span',d,'domainChip');
+     const rm=button('×',()=>{items=items.filter(x=>x!==d);onChange(items);draw()});
+     rm.title=t3('Rimuovi','Remove','Удалить');
+     chip.append(rm);chips.append(chip)
+   }
+ };
+ const addDomain=()=>{
+   const d=normDomainClient(inp.value);
+   if(!d){notify(t3('Inserisci un dominio valido','Enter a valid domain','Введите корректный домен'));return}
+   if(!items.includes(d)){items=[...items,d].sort();onChange(items)}
+   inp.value='';draw()
+ };
+ inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addDomain()}};
+ row.append(inp,button(t3('Aggiungi','Add','Добавить'),addDomain,'action'));
+ draw();
+ wrap.append(row,chips);
+ return wrap
+}
+function shieldLevelSelector(onChanged){
+ const bar=el('div','','shieldLevels');
+ const labels=[
+   [0,t3('Disattivato','Off','Выкл')],
+   [1,t3('Standard','Standard','Стандарт')],
+   [2,t3('Aggressivo','Aggressive','Строгий')]
+ ];
+ for(const [lvl,label] of labels){
+   const b=button(label,()=>{
+     shieldState.level=lvl;
+     send('shield-set',{level:lvl});
+     updateShieldButton();
+     if(onChanged)onChanged()
+   },shieldState.level===lvl?'active':'');
+   b.dataset.level=String(lvl);
+   bar.append(b)
+ }
+ return bar
+}
+function shieldPanel(){
+ const host=current&&safeURL(current.url)?normDomainClient(hostname(current.url)):'';
+ const excluded=host?isShieldExcluded(host):false;
+ const active=shieldState.level>0&&!excluded;
+ const pageCount=current&&current.id?Number(tabShieldCounts.get(current.id)||0):0;
+ const hero=el('div','','shieldHero');
+ const top=el('div','','shieldTop');
+ top.append(
+   el('span',host||t3('KASE Home','KASE Home','Главная KASE'),'shieldHost'),
+   el('span',active?t3('Attivo','Active','Активен'):t3('Disattivato','Off','Отключён'),active?'shieldPill':'shieldPill off')
+ );
+ const stats=el('div','','shieldStats');
+ const s1=el('div','','shieldStat'),n1=el('strong',String(pageCount));n1.id='shieldPageCount';
+ s1.append(n1,el('small',t3('Bloccati su questa pagina','Blocked on this page','На этой странице')));
+ const s2=el('div','','shieldStat'),n2=el('strong',String(shieldState.totalBlocked||0));n2.id='shieldTotalCount';
+ s2.append(n2,el('small',t3('Totale bloccati','Total blocked','Всего заблокировано')));
+ stats.append(s1,s2);
+ hero.append(top,stats);
+ const parts=[hero];
+ if(host){
+   const siteToggle=button(
+     excluded
+       ?t3('Riattiva Scudo su '+host,'Enable Shield on '+host,'Включить Shield на '+host)
+       :t3('Disattiva Scudo su questo dominio','Disable Shield on this domain','Отключить Shield на этом сайте'),
+     ()=>{
+       send('shield-toggle-site',host,true);
+       if(excluded)shieldState.exceptions=shieldState.exceptions.filter(x=>x!==host);
+       else if(!shieldState.exceptions.includes(host))shieldState.exceptions=[...shieldState.exceptions,host].sort();
+       updateShieldButton();
+       shieldPanel()
+     },
+     excluded?'action primary':'action'
+   );
+   siteToggle.id='shieldSiteToggle';
+   parts.push(siteToggle)
+ }
+ parts.push(
+   el('h3',t3('Livello KASE Shield','KASE Shield level','Уровень KASE Shield')),
+   shieldLevelSelector(()=>shieldPanel()),
+   el('p',t3('Blocca pubblicità, tracker, popunder, redirect cross-domain e parametri traccianti prima del download.','Blocks ads, trackers, popunders, cross-domain redirects and tracking parameters before download.','Блокирует рекламу, трекеры, попандеры и редиректы до загрузки.'),'fine'),
+   item('shield',t3('Scudo & Privacy (Impostazioni)','Shield & Privacy (Settings)','Shield и приватность'),()=>settings(4)),
+   item('lock',tr('Приватность и данные'),privacy)
+ );
+ dialog('KASE Shield',parts,true)
 }
 
 function t3(it,en,ru){return language==='it'?it:language==='ru'?ru:en}
@@ -1672,9 +1955,9 @@ function importPanel(onlyExts=false,back=null){
  }else{
    rows.push(
      el('p',t3(
-       'Trasferisci preferiti, cronologia e schede aperte dai browser Chromium e Firefox rilevati su questo PC, oppure da un file HTML standard. Funziona in sicurezza anche con i browser aperti.',
-       'Transfer bookmarks, history and open tabs from Chromium and Firefox browsers detected on this PC, or from a standard HTML file. Works safely even while browsers are open.',
-       'Перенесите закладки, историю и открытые вкладки из браузеров Chromium и Firefox, найденных на этом ПК, или из HTML-файла. Работает безопасно даже при открытых браузерах.'
+       'Trasferisci preferiti, cronologia e schede aperte dai browser locali rilevati su questo PC, oppure da un file HTML standard. Funziona in sicurezza anche con i browser aperti.',
+       'Transfer bookmarks, history and open tabs from local browsers detected on this PC, or from a standard HTML file. Works safely even while browsers are open.',
+       'Перенесите закладки, историю и открытые вкладки из локальных браузеров, найденных на этом ПК, или из HTML-файла. Работает безопасно даже при открытых браузерах.'
      )),
      el('p',t3(
        'Per sicurezza KASE non legge mai cookie o password cifrate di altri browser: dovrai accedere ai tuoi account Google una sola volta in KASE.',
@@ -1873,8 +2156,25 @@ function settings(section=0){
  const logo=el('img');logo.src='word.svg';logo.alt='';
  const field=el('div');field.append(icon('search'),el('span'),el('b','→'));
  preview.append(logo,field);
- const [memory,devices,defaults]=extraSettings();
- const titles=['Общие','Главная','Вид','Анимации'].map(tr).concat([local('Защита','Security'),local('Разрешения','Permissions'),local('Система','System'),tr('Обновления')]);
+ const [memory,sleepExBox,devices,defaults]=extraSettings();
+ const titles=['Общие','Главная','Вид','Анимации'].map(tr).concat([t3('Scudo & Privacy','Shield & Privacy','Щит и приватность'),local('Разрешения','Permissions'),local('Система','System'),tr('Обновления')]);
+ const shieldCounter=el('div','','shieldStats');
+ const shTot=el('div','','shieldStat'),shTotNum=el('strong',String(shieldState.totalBlocked||0));shTotNum.id='shieldTotalCount';
+ shTot.append(shTotNum,el('small',t3('Elementi bloccati in totale','Total blocked elements','Всего заблокировано')));
+ const shLvl=el('div','','shieldStat');
+ shLvl.append(el('strong',[t3('Off','Off','Выкл'),t3('Standard','Standard','Стандарт'),t3('Aggressivo','Aggressive','Строгий')][shieldState.level]||'Standard'),el('small',t3('Modalità KASE Shield','KASE Shield mode','Режим KASE Shield')));
+ shieldCounter.append(shTot,shLvl);
+ const shieldControls=group(
+   check(t3('Blocca cookie di terze parti','Block third-party cookies','Блокировать сторонние cookie'),shieldState.block3pCookies,v=>{shieldState.block3pCookies=v;send('shield-set',{block3pCookies:v})}),
+   check(t3('Nascondi banner cookie','Hide cookie banners','Скрывать баннеры cookie'),shieldState.hideCookieBanners,v=>{shieldState.hideCookieBanners=v;send('shield-set',{hideCookieBanners:v})}),
+   check(t3('Rimuovi parametri traccianti URL','Strip URL tracking parameters','Очищать параметры слежки в URL'),shieldState.stripTrackingParams,v=>{shieldState.stripTrackingParams=v;send('shield-set',{stripTrackingParams:v})}),
+   check(t3('Anti-fingerprinting conservativo','Conservative anti-fingerprinting','Защита от фингерпринтинга'),shieldState.antiFingerprint,v=>{shieldState.antiFingerprint=v;send('shield-set',{antiFingerprint:v})})
+ );
+ const shieldExBox=domainListEditor(
+   t3('Domini esclusi da KASE Shield','Domains excluded from KASE Shield','Исключения KASE Shield'),
+   [...(shieldState.exceptions||[])],
+   next=>{shieldState.exceptions=next;send('shield-set',{exceptions:next});updateShieldButton()}
+ );
  const note=(ru,en)=>el('p',local(ru,en),'fine');
  const reset=idx=>{
    const b=button(local('Сбросить раздел','Reset section'),()=>{
@@ -1894,15 +2194,17 @@ function settings(section=0){
  resetBgBtn.id='customBgReset';resetBgBtn.disabled=!hasCustomBg;resetBgBtn.hidden=!hasCustomBg;
  customBgBtns.append(pickBgBtn,resetBgBtn);
  customBgRow.append(el('span',tr('Изображение новой вкладки')),customBgBtns);
+ const outfitRow=select('Outfit',{default:'Default',lace:'Lace',choker:'Choker',techwear:'Techwear'},lunaOutfit,applyLunaOutfit);
+ const outfitSel=outfitRow.querySelector('select');outfitSel.id='lunaOutfitSelect';outfitSel.disabled=hasCustomBg;
  const importBtn=item('download',t3('Importa da altri browser','Import from other browsers','Импорт из других браузеров'),()=>importPanel(false,()=>settings(0)),t3('Rilevamento automatico','Auto-detect','Автопоиск'));
  const panels=[
   [defaults,importBtn,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],
   [heading('Поиск и часы'),group(engineRow,clockRows.children[2],timeRow,clockRows.children[0],clockRows.children[1]),shortcuts,cmd,reset(1)],
-  [preview,group(accent,zoomRow,customBgRow,fpsControl(),select(t3('Barra delle schede','Tab bar style','Панель вкладок'),{shrink:t3('Adattive','Adaptive','Адаптивные'),scroll:t3('Scorrevoli','Scrollable','Прокрутка')},tabMode,v=>{tabMode=v;save('tabMode',v);applyTabMode()})),reset(2)],
+  [preview,group(accent,zoomRow,customBgRow,outfitRow,select(t3('Barra delle schede','Tab bar style','Панель вкладок'),{shrink:t3('Adattive','Adaptive','Адаптивные'),scroll:t3('Scorrevoli','Scrollable','Прокрутка')},tabMode,v=>{tabMode=v;save('tabMode',v);applyTabMode()})),reset(2)],
   [heading('Интерфейс'),group(effectsRow,speedRow),heading('Портрет и фон'),group(fpsControl(),hairRow,windRow,blinkRow,starsRow),reset(3)],
-  [guard,note('Уровень защиты, HTTPS, блокировка трекеров, JavaScript и очистка истории.','Protection level, HTTPS, tracker blocking, JavaScript and history controls.')],
+  [shieldCounter,el('h3',t3('Livello KASE Shield','KASE Shield level','Уровень KASE Shield')),shieldLevelSelector(()=>settings(4)),shieldControls,shieldExBox,guard,note('Уровень защиты, HTTPS, блокировка трекеров, JavaScript и очистка истории.','Protection level, HTTPS, tracker blocking, JavaScript and history controls.')],
   [devices,item('tune',local('Выбрать микрофон в Windows','Choose microphone in Windows'),()=>send('sound-input')),note('В разделе «Ввод» выбери устройство записи. Это общий выбор Windows. Вкладку с голосовым чатом затем обнови.','Select the system input device in Sound, then reload your voice chat tab.')],
-  [memory,note('Неактивные вкладки могут приостанавливаться. Звук, мини-плеер и выданный доступ к устройствам исключаются.','Inactive tabs may sleep. Audio, mini-player and device grants are excluded.')],
+  [memory,sleepExBox,note('Неактивные вкладки могут приостанавливаться. Звук, мини-плеер и выданный доступ к устройствам исключаются.','Inactive tabs may sleep. Audio, mini-player and device grants are excluded.')],
   [el('strong','KASE '+appVersion),item('spark',tr('Что нового'),showUpdates),el('p',t3('Controlla e installa gli aggiornamenti direttamente nella pagina Aggiornamenti.','Check and install updates directly from the Updates page.','Проверяйте и устанавливайте обновления прямо на странице обновлений.'),'fine')]
  ];
  const nav=el('div','','settingsNav'),sheet=el('div','','settingsPage'),query=el('input','','settingsSearch');
@@ -2281,9 +2583,10 @@ function key(cmd){
  case 'reopen':reopen();break;
  case 'cycle':case 'prev':if(!tabs.length){goHome(false);break}if(isHome(current)){current=cmd==='cycle'?tabs[0]:tabs.at(-1);showTab();break}current=tabs[(tabs.indexOf(current)+(cmd==='cycle'?1:-1)+tabs.length)%tabs.length];showTab();break;
  case 'home':goHome(false);break;
- case 'copy-url':if(current&&!current.updates&&safeURL(current.url)){if(_wryIpc)send('copy-text',current.url);else navigator.clipboard?.writeText(current.url).catch(()=>{});notify(t3('Link copiato','Link copied','Ссылка скопирована'))}break;
+ case 'copy-url':if(current&&!current.updates&&safeURL(current.url)){const cleanCopy=stripTrackingParamsClient(current.url);if(_wryIpc)send('copy-text',cleanCopy);else navigator.clipboard?.writeText(cleanCopy).catch(()=>{});notify(t3('Link copiato','Link copied','Ссылка скопирована'))}break;
  case 'reload':if(current.issue||current.lazy){navigate(current.url);break}if(current.url)send(cmd,current.id);break;
- case 'back':case 'next':case 'stop':if(!isHome(current)&&current.url)send(cmd,current.id);break;
+ case 'back':if(!isHome(current)&&current.url&&current.back)send('back',current.id);break;
+ case 'next':case 'stop':if(!isHome(current)&&current.url)send(cmd,current.id);break;
  }
 }
 
@@ -2349,7 +2652,34 @@ function handleKaseMessage(msg){
        save('discardMins',discardMins);
        const sel=$('memoryMode');if(sel)sel.value=String(discardMins)
      }
+     if(typeof msg.config.sleepMins==='number'&&[0,1,5,15].includes(msg.config.sleepMins)){
+       sleepMins=msg.config.sleepMins;
+       save('sleepMins',sleepMins);
+       const sel=$('sleepMode');if(sel)sel.value=String(sleepMins)
+     }
+     if(Array.isArray(msg.config.sleepExceptions)){
+       sleepExceptions=msg.config.sleepExceptions;
+       save('sleepExceptions',sleepExceptions)
+     }
    }
+   if(msg.shield&&typeof msg.shield==='object'){
+     shieldState=Object.assign(shieldState,msg.shield);
+     updateShieldButton()
+   }
+   return
+ }
+ if(op==='shield-sync'){
+   if(msg.shield&&typeof msg.shield==='object'){
+     shieldState=Object.assign(shieldState,msg.shield);
+     updateShieldButton()
+   }
+   return
+ }
+ if(op==='shield-stats'){
+   const tid=+msg.id||0;
+   if(tid)tabShieldCounts.set(tid,+msg.count||0);
+   if(typeof msg.total==='number')shieldState.totalBlocked=msg.total;
+   updateShieldButton();
    return
  }
  if(op==='config-sync'){
@@ -2358,6 +2688,15 @@ function handleKaseMessage(msg){
      discardMins=msg.discardMins;
      save('discardMins',discardMins);
      const sel=$('memoryMode');if(sel)sel.value=String(discardMins)
+   }
+   if(typeof msg.sleepMins==='number'&&[0,1,5,15].includes(msg.sleepMins)){
+     sleepMins=msg.sleepMins;
+     save('sleepMins',sleepMins);
+     const sel=$('sleepMode');if(sel)sel.value=String(sleepMins)
+   }
+   if(Array.isArray(msg.sleepExceptions)){
+     sleepExceptions=msg.sleepExceptions;
+     save('sleepExceptions',sleepExceptions)
    }
    return
  }
@@ -2455,8 +2794,17 @@ function handleKaseMessage(msg){
  }
  if(op==='network'){
    if(safeURL(msg.url))tab.url=msg.url;
-   tab.restoring=false;tab.issue={reason:Number(msg.reason)};tab.loading=false;tab.title=hostname(tab.url);
-   if(tab===current){render(document.activeElement!==$('address'));if(!modal.open&&document.activeElement!==$('address'))connectionDialog(tab)}else renderTabs();return
+   const r=Number(msg.reason);
+   const certError=!!msg.certError||(r>=1&&r<=5);
+   tab.restoring=false;tab.issue={reason:r,certError};tab.loading=false;tab.title=hostname(tab.url);
+   if(typeof msg.back==='boolean')tab.back=msg.back;
+   if(typeof msg.next==='boolean')tab.next=msg.next;
+   if(tab===current){
+     if(certError)send('activate',0);
+     render(document.activeElement!==$('address'));
+     if(!certError&&!modal.open&&document.activeElement!==$('address'))connectionDialog(tab)
+   }else renderTabs();
+   return
  }
  if(op==='state'){
    if(tab.issue?.crashed)return;
@@ -2490,7 +2838,7 @@ $('searchForm').onsubmit=e=>{e.preventDefault();submitText($('search').value)};
 $('logo').onclick=logoHome;
 $('back').onclick=()=>key('back');$('next').onclick=()=>key('next');$('reload').onclick=()=>key(current.loading?'stop':'reload');
 $('addTab').onclick=()=>key('new');$('motion').onclick=()=>changeMotion(!(motion&&(hairOn||blink||shower)));
-$('custom').onclick=()=>settings(2);if($('homeSettings'))$('homeSettings').onclick=()=>settings(0);if($('homeUpdateBadge'))$('homeUpdateBadge').onclick=showUpdates;$('settings').onclick=menu;$('privacy').onclick=privacy;$('favorites').onclick=favorites;$('star').onclick=toggleMark;
+$('custom').onclick=()=>settings(2);if($('homeSettings'))$('homeSettings').onclick=()=>settings(0);if($('homeUpdateBadge'))$('homeUpdateBadge').onclick=showUpdates;$('settings').onclick=menu;$('privacy').onclick=shieldPanel;$('favorites').onclick=favorites;$('star').onclick=toggleMark;
 $('notes').onclick=notes;$('recents').onclick=historyPanel;$('clock').onclick=()=>calendar();$('switch').onclick=()=>library('tabs');
 for(const k of ['min','max'])$(k).onclick=()=>send(k);
 $('exit').onclick=()=>{

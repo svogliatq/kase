@@ -6,8 +6,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>KASE</title>
 <script src="boot.js"></script>
-<link rel="stylesheet" href="style.css?rev=0503">
-<script src="scene.js?rev=0503" defer></script><script src="i18n.js?rev=0503" defer></script><script src="ui.js?rev=0503" defer></script>
+<link rel="stylesheet" href="style.css?rev=0600">
+<script src="scene.js?rev=0600" defer></script><script src="i18n.js?rev=0600" defer></script><script src="ui.js?rev=0600" defer></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true"><div><img src="logo.png" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
@@ -16,7 +16,7 @@
  <button id="logo" title="KASE · Home" aria-label="Home"><img src="logo.png" alt="KASE"></button>
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
- <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.5.3">0.5.3</button>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.6.0">0.6.0</button>
  <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive"></button>
  <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+Shift+P)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
@@ -24,7 +24,7 @@
  </div>
  <nav>
  <button id="back" data-i="back" title="Indietro (Alt+←)"></button><button id="next" data-i="next" title="Avanti (Alt+→)"></button><button id="reload" data-i="reload" title="Ricarica (Ctrl+R)"></button>
- <form id="urlForm"><span id="status" data-i="globe"></span><input id="address" aria-label="Barra degli indirizzi" placeholder="Cerca o inserisci un indirizzo" autocomplete="off" spellcheck="false" maxlength="8000"><button type="button" id="scale" title="Zoom" hidden></button><button type="button" id="star" data-i="star" title="Aggiungi ai preferiti (Ctrl+D)"></button></form>
+ <form id="urlForm"><span id="status" data-i="globe"></span><button type="button" id="certChip" hidden></button><input id="address" aria-label="Barra degli indirizzi" placeholder="Cerca o inserisci un indirizzo" autocomplete="off" spellcheck="false" maxlength="8000"><button type="button" id="scale" title="Zoom" hidden></button><button type="button" id="star" data-i="star" title="Aggiungi ai preferiti (Ctrl+D)"></button></form>
  <button id="netHelp" title="Verifica la connessione a YouTube" data-i="tune" hidden></button><button id="privacy" data-i="shield" title="Privacy"></button>
  <div class="sep"></div><button id="extensionsBtn" data-i="puzzle" title="Estensioni" aria-label="Estensioni"></button><button id="downloads" data-i="download" title="Download (Ctrl+J)" aria-label="Download"></button><button id="favorites" data-i="bookmark" title="Preferiti (Ctrl+Shift+O)"></button><button id="recents" data-i="recent" title="Cronologia (Ctrl+H)"></button><button id="settings" data-i="menu" title="Menu"></button>
  </nav>
@@ -58,6 +58,7 @@
  </section>
  <footer><button id="motion" title="Metti in pausa l'animazione"></button><div class="controls"><button id="homeUpdateBadge" hidden title="Aggiornamento disponibile"></button><button id="later" data-i="book" title="Leggi più tardi (Ctrl+Shift+B)"></button><button id="notes" data-i="note" title="Blocco note"></button><button id="homeSettings" data-i="gear" title="Impostazioni" aria-label="Impostazioni"></button><button id="custom" data-i="tune" title="Personalizza la pagina iniziale">Personalizza</button></div></footer>
 </main>
+<section id="tlsErrorPage" aria-label="Connessione non sicura" hidden></section>
 <section id="updatesPage" aria-label="Aggiornamenti" tabindex="-1" hidden>
  <div class="releaseWrap">
   <div class="releaseTop"><h2>Aggiornamenti</h2><button id="leaveRelease" data-i="home">Torna alla home</button></div>
@@ -65,8 +66,8 @@
    <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
-    <h3><img src="word.svg" alt="KASE"> <span>0.5.3</span></h3>
-    <p>Animazioni coerenti KASE Fluid (solo transform/opacity), fix chiusura pannelli, fix salto sfondo Home al ripristino e aggiornamento 1-clic</p>
+    <h3><img src="word.svg" alt="KASE"> <span>0.6.0</span></h3>
+    <p>KASE Shield nativo (ads, tracker, anti-popup/redirect, cookie 3P, URL stripping e anti-fingerprinting) &amp; Performance Engine</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
@@ -83,10 +84,12 @@
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
+    <h4>KASE Shield &amp; Performance Engine (0.6.0)</h4>
+    <p>Nuovo motore nativo <strong>KASE Shield</strong> in Rust (<code>WebResourceRequested</code> + <code>document_start</code>) che blocca pubblicità, tracker, popunder e redirect cross-domain prima del download, con icona Scudo + contatore live in barra indirizzi, toggle rapido per dominio e 3 livelli (Disattivato / Standard / Aggressivo). Aggiunti blocco cookie di terze parti, occultamento leggero banner cookie, pulizia automatica parametri traccianti URL (navigazione e copia), Referrer pulito e anti-fingerprinting conservativo. Potenziato il <strong>Performance Engine</strong> con Tab Sleeping configurabile + domini esclusi, tetto cache disco/media, pulizia cache volatili alla chiusura e stabilità testo KASE Fluid.</p>
     <h4>Animazioni KASE Fluid, Fix Chiusura Pannelli &amp; Restore Home (0.5.3)</h4>
     <p>Sistema di movimento unificato solo GPU (<code>transform</code> + <code>opacity</code>) con curve morbide in apertura e uscita secca simmetrica su tutti i pannelli laterali (Cronologia inclusa), menu 3 puntini e modali centrate; sfumatura sincronizzata di <code>#tabBackdrop</code>, macchina a stati anti-blocco su aperture rapide, fix definitivo del salto sfondo Home al ripristino da minimizzato e aggiornamento automatico 1-clic.</p>
     <h4>Bug Bloccanti Win32, Web &amp; QA (0.5.2)</h4>
-    <p>Risolta la pagina nera sotto i pannelli tramite snapshot <code>#tabBackdrop</code> con velo semi-trasparente e reveal sincronizzato; ripristinato il doppio clic sulla barra titolo per Maximize/Restore senza conflitto con il trascinamento; clic sul logo KASE e pulsante Home ora non distruttivi (la pagina resta viva in background con ritorno rapido tramite Indietro); importatore opt-in con rilevamento dinamico di profili Chromium/Firefox e badge profilo; audit completo dei cursori nativi Windows e logo <code>mark.svg</code> #2E rifinito senza bordo esterno.</p>
+    <p>Risolta la pagina nera sotto i pannelli tramite snapshot <code>#tabBackdrop</code> con velo semi-trasparente e reveal sincronizzato; ripristinato il doppio clic sulla barra titolo per Maximize/Restore senza conflitto con il trascinamento; clic sul logo KASE e pulsante Home ora non distruttivi (la pagina resta viva in background con ritorno rapido tramite Indietro); importatore opt-in con rilevamento dinamico di profili locali e badge profilo; audit completo dei cursori nativi Windows e logo <code>mark.svg</code> #2E rifinito senza bordo esterno.</p>
     <h4>Motore, RAM, Processi &amp; 0% GPU (0.5.1)</h4>
     <p>Tab Discarding automatico (5 / 10 / 30 min / Mai) e scaricamento manuale da tasto destro; flag <code>--process-per-site</code> e <code>--renderer-process-limit=6</code>; <code>MemoryUsageLevel::Low</code> su chrome/overlay + trim debounced fuori focus; Windows Job Object anti-zombie e clamp multi-monitor; riscrittura leggera di <code>scene.js</code> (dpr=1, offscreen star cache, delta-time clamp), slider FPS (Off–Max, default 30) sincronizzato con <code>||</code> e fix salto sfondo Home al ripristino.</p>
     <h4>Logo #2E, Sfondo Custom B&amp;N, Avvio con Windows &amp; Browser Predefinito (0.5.0)</h4>

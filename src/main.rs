@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! KASE 0.5.3 — Host nativo in Rust (winit + wry / WebView2)
+//! KASE 0.6.0 — Host nativo in Rust (winit + wry / WebView2)
 //!
+//! - KASE Shield nativo: filtro rete WebResourceRequested, anti-popup/redirect, cookie 3P, URL stripping e anti-fingerprinting
+//! - Performance Engine: Tab Sleeping/Discarding configurabile, tetto cache disco/media e rilascio ordinato alla chiusura
 //! - Icona e risorsa PE integrate (logo KASE #2E)
 //! - Job Object Win32 anti-zombie e clamp multi-monitor sicuro
 //! - Finestra Windows 11 borderless con resize nativo WM_NCHITTEST, ombre, angoli e Snap Layouts
@@ -18,6 +20,7 @@
 mod config;
 mod context_menu;
 mod importer;
+mod shield;
 mod updater;
 mod win_util;
 
@@ -73,7 +76,7 @@ use wry::{
 const TOOLBAR_HEIGHT: f64 = 94.0;
 const MAX_IPC_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CUSTOM_BG_BYTES: usize = 2 * 1024 * 1024;
-const BROWSER_ARGS_BASE: &str = "--process-per-site --renderer-process-limit=6 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --disable-metrics --disable-metrics-reporting --no-pings";
+const BROWSER_ARGS_BASE: &str = "--process-per-site --renderer-process-limit=6 --disk-cache-size=104857600 --media-cache-size=52428800 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --disable-metrics --disable-metrics-reporting --no-pings";
 
 #[derive(Debug)]
 enum IpcEvent {
@@ -151,6 +154,7 @@ struct TabView {
     suspended: bool,
     suspend_pending: bool,
     has_media_grant: bool,
+    shield_script_id: Arc<Mutex<Option<String>>>,
 }
 
 struct KaseApp {
@@ -193,6 +197,7 @@ struct KaseApp {
     trim_gen: Arc<AtomicU64>,
     last_normal_rect: Option<(i32, i32, u32, u32)>,
     app_config: config::AppConfig,
+    shield: Arc<shield::ShieldEngine>,
     ui_dir: PathBuf,
     data_root: PathBuf,
     extensions_dir: PathBuf,
@@ -222,14 +227,20 @@ impl KaseApp {
 
         let candidates = [
             exe_dir.join("ui"),
-            PathBuf::from("ui"),
             exe_dir.join("../ui"),
             exe_dir.join("../../ui"),
+            PathBuf::from("ui"),
         ];
         let ui_dir = candidates
             .into_iter()
             .find(|p| p.join("index.html").is_file())
-            .unwrap_or_else(|| PathBuf::from("ui"));
+            .unwrap_or_else(|| exe_dir.join("ui"));
+        if !ui_dir.join("index.html").is_file() {
+            eprintln!(
+                "[KASE] ERRORE: ui/index.html non trovato. Percorso cercato: {}",
+                ui_dir.join("index.html").display()
+            );
+        }
 
         let data_root = local_data_dir().join("KASE.Web");
         let extensions_dir = data_root.join("Extensions");
@@ -311,6 +322,7 @@ impl KaseApp {
             mem_tick_enabled,
             trim_gen: Arc::new(AtomicU64::new(1)),
             last_normal_rect: None,
+            shield: shield::ShieldEngine::new(&app_config),
             app_config,
             ui_dir,
             browser_args_main,
@@ -1069,6 +1081,7 @@ impl KaseApp {
             self.send_json(json!({ "op": "error", "id": id }));
             return;
         }
+        let url = self.shield.strip_url_if_enabled(&url).unwrap_or(url);
         if self.only_https.load(Ordering::Relaxed)
             && Self::is_http_scheme(&url)
             && !Self::is_loopback_http(&url)
@@ -1089,10 +1102,12 @@ impl KaseApp {
             }
             drain_pending_perms(Some(id));
             self.tabs.remove(&id);
+            self.shield.remove_tab(id);
         }
 
         if self.tabs.contains_key(&id) {
             self.activate_tab(id);
+            self.shield.set_tab_url(id, &url);
             if let Some(existing) = self.tabs.get_mut(&id) {
                 if extract_origin(&existing.url) != extract_origin(&url) {
                     existing.has_media_grant = false;
@@ -1102,6 +1117,7 @@ impl KaseApp {
                 let _ = existing.webview.load_url(&url);
             }
             self.send_tab_state(id, 0, true);
+            self.send_shield_stats(id);
             return;
         }
 
@@ -1118,6 +1134,8 @@ impl KaseApp {
         let only_https_popup = self.only_https.clone();
         let protect_popup = self.protection_level.clone();
         let protect_dl = self.protection_level.clone();
+        let shield_nav = self.shield.clone();
+        let shield_popup = self.shield.clone();
         let dl_seq = self.dl_seq.clone();
         let downloads_start = self.downloads.clone();
         let downloads_done = self.downloads.clone();
@@ -1192,6 +1210,24 @@ impl KaseApp {
                     })));
                     return false;
                 }
+                if shield_nav.should_block_redirect(id, &target) {
+                    let (tab_c, tot_c, _) = shield_nav.record_block(id);
+                    let _ = proxy_nav.send_event(IpcEvent::Internal(json!({
+                        "op": "__shield_block",
+                        "id": id,
+                        "tabCount": tab_c,
+                        "total": tot_c
+                    })));
+                    return false;
+                }
+                if let Some(clean_url) = shield_nav.strip_url_if_enabled(&target) {
+                    let _ = proxy_nav.send_event(IpcEvent::Internal(json!({
+                        "op": "__nav_clean",
+                        "id": id,
+                        "url": clean_url
+                    })));
+                    return false;
+                }
                 let _ = proxy_nav.send_event(IpcEvent::Internal(json!({
                     "op": "__nav",
                     "id": id,
@@ -1214,9 +1250,22 @@ impl KaseApp {
                     })));
                     return wry::NewWindowResponse::Deny;
                 }
+                let is_js_popup = features.size.is_some() || features.position.is_some();
+                if !target.trim().is_empty()
+                    && !Self::is_oauth_popup_url(&target)
+                    && shield_popup.should_block_popup(id, &target, is_js_popup)
+                {
+                    let (tab_c, tot_c, _) = shield_popup.record_block(id);
+                    let _ = proxy_popup.send_event(IpcEvent::Internal(json!({
+                        "op": "__shield_block",
+                        "id": id,
+                        "tabCount": tab_c,
+                        "total": tot_c
+                    })));
+                    return wry::NewWindowResponse::Deny;
+                }
                 // Consenti popup nativi OAuth/2FA (preserva window.opener e profilo) per target vuoto,
                 // endpoint OAuth noti o popup JS espliciti con dimensioni/posizione (non <a target="_blank">).
-                let is_js_popup = features.size.is_some() || features.position.is_some();
                 if target.trim().is_empty() || Self::is_oauth_popup_url(&target) || is_js_popup {
                     return wry::NewWindowResponse::Allow;
                 }
@@ -1310,8 +1359,30 @@ impl KaseApp {
                 if load_ext_now {
                     self.extensions_loaded = true;
                 }
-                // Applica blocco JS iniziale e registra handler nativi WebView2.
+                // Applica blocco JS iniziale e registra handler nativi WebView2 + KASE Shield.
                 apply_script_setting(&webview, !self.block_scripts);
+                self.shield.set_tab_url(id, &initial_url);
+                let shield_script_id = Arc::new(Mutex::new(None));
+                let proxy_shield = self.proxy.clone();
+                let env_for_shield = self
+                    .normal_env
+                    .clone()
+                    .or_else(|| Some(webview.environment()));
+                shield::attach_tab_shield(
+                    id,
+                    &webview.webview(),
+                    env_for_shield,
+                    self.shield.clone(),
+                    shield_script_id.clone(),
+                    move |tid, tab_c, tot_c| {
+                        let _ = proxy_shield.send_event(IpcEvent::Internal(json!({
+                            "op": "__shield_block",
+                            "id": tid,
+                            "tabCount": tab_c,
+                            "total": tot_c
+                        })));
+                    },
+                );
                 attach_webview2_handlers(
                     id,
                     &webview,
@@ -1342,10 +1413,12 @@ impl KaseApp {
                         suspended: false,
                         suspend_pending: false,
                         has_media_grant: false,
+                        shield_script_id,
                     },
                 );
                 self.activate_tab(id);
                 self.send_tab_state(id, 0, true);
+                self.send_shield_stats(id);
             }
             Err(_) => {
                 self.send_json(json!({ "op": "error", "id": id }));
@@ -1481,6 +1554,69 @@ impl KaseApp {
         }
     }
 
+    fn send_shield_stats(&self, tab_id: u64) {
+        let count = self.shield.tab_blocked(tab_id);
+        let total = self.shield.total_blocked();
+        self.send_json(json!({
+            "op": "shield-stats",
+            "id": tab_id,
+            "count": count,
+            "total": total
+        }));
+    }
+
+    fn send_shield_sync(&self) {
+        let snap = self.shield.snapshot();
+        let total = self.shield.total_blocked();
+        self.send_json(json!({
+            "op": "shield-sync",
+            "shield": snap.to_json(total)
+        }));
+    }
+
+    fn refresh_all_tab_shield_scripts(&self) {
+        for tab in self.tabs.values() {
+            shield::update_tab_document_script(
+                &tab.webview.webview(),
+                &tab.shield_script_id,
+                &self.shield,
+            );
+        }
+    }
+
+    fn is_sleep_excluded(&self, url: &str) -> bool {
+        if self.app_config.sleep_exceptions.is_empty() {
+            return false;
+        }
+        let Some(host) = shield::extract_host(url) else {
+            return false;
+        };
+        let norm = host.strip_prefix("www.").unwrap_or(&host);
+        self.app_config
+            .sleep_exceptions
+            .iter()
+            .any(|ex| norm == ex || norm.ends_with(&format!(".{ex}")))
+    }
+
+    fn clean_temp_caches_on_exit(&self) {
+        // Pulizia mirata delle sole cache volatili (preserva cookie, sessioni, localStorage ed estensioni).
+        let eb = self.data_root.join("Main").join("EBWebView");
+        for rel in [
+            "Default\\Code Cache",
+            "Default\\GPUCache",
+            "Default\\DawnGraphiteCache",
+            "Default\\DawnWebGPUCache",
+            "GrShaderCache",
+            "ShaderCache",
+            "Crashpad\\reports",
+        ] {
+            let p = eb.join(rel);
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+    }
+
     fn wipe_temp_profiles(&mut self) {
         self.compat_ctx = None;
         let _ = fs::remove_dir_all(self.data_root.join("Private"));
@@ -1488,6 +1624,8 @@ impl KaseApp {
     }
 
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.app_config.shield_total_blocked = self.shield.total_blocked();
+        let _ = config::save_config(&self.data_root, &self.app_config);
         if let Some(w) = &self.window {
             let maximized = w.is_maximized();
             let (x, y, width, height) = if let Some(r) = self.last_normal_rect {
@@ -1513,6 +1651,7 @@ impl KaseApp {
         drain_pending_perms(None);
         self.tabs.clear();
         self.wipe_temp_profiles();
+        self.clean_temp_caches_on_exit();
         event_loop.exit();
     }
 
@@ -1609,6 +1748,7 @@ impl KaseApp {
                 }
                 drain_pending_perms(Some(id));
                 self.tabs.remove(&id);
+                self.shield.remove_tab(id);
                 if self.active_tab == id {
                     self.active_tab = 0;
                 }
@@ -1625,6 +1765,7 @@ impl KaseApp {
                     }
                     drain_pending_perms(Some(id));
                     self.tabs.remove(&id);
+                    self.shield.remove_tab(id);
                     if self.active_tab == id {
                         self.active_tab = 0;
                     }
@@ -1655,20 +1796,111 @@ impl KaseApp {
                 let mins = config::normalize_discard_mins(raw_mins);
                 self.app_config.discard_mins = mins;
                 let _ = config::save_config(&self.data_root, &self.app_config);
-                self.mem_tick_enabled
-                    .store(self.memory_mode != 0 || mins > 0, Ordering::Relaxed);
+                self.mem_tick_enabled.store(
+                    self.app_config.sleep_mins > 0 || mins > 0,
+                    Ordering::Relaxed,
+                );
                 self.send_json(json!({
                     "op": "config-sync",
                     "fps": self.app_config.fps,
-                    "discardMins": mins
+                    "discardMins": mins,
+                    "sleepMins": self.app_config.sleep_mins,
+                    "sleepExceptions": self.app_config.sleep_exceptions
                 }));
             }
+            "config-sleep" => {
+                if let Some(raw_mins) = v.get("mins").and_then(|x| x.as_u64()) {
+                    self.app_config.sleep_mins = config::normalize_sleep_mins(raw_mins as u32);
+                }
+                if let Some(arr) = v.get("exceptions").and_then(|x| x.as_array()) {
+                    let mut list = Vec::new();
+                    for item in arr {
+                        if let Some(d) = item.as_str().and_then(config::normalize_domain) {
+                            if !list.contains(&d) && list.len() < 256 {
+                                list.push(d);
+                            }
+                        }
+                    }
+                    self.app_config.sleep_exceptions = list;
+                }
+                self.mem_tick_enabled.store(
+                    self.app_config.sleep_mins > 0 || self.app_config.discard_mins > 0,
+                    Ordering::Relaxed,
+                );
+                let _ = config::save_config(&self.data_root, &self.app_config);
+                self.send_json(json!({
+                    "op": "config-sync",
+                    "fps": self.app_config.fps,
+                    "discardMins": self.app_config.discard_mins,
+                    "sleepMins": self.app_config.sleep_mins,
+                    "sleepExceptions": self.app_config.sleep_exceptions
+                }));
+            }
+            "shield-set" => {
+                if let Some(lvl) = v.get("level").and_then(|x| x.as_u64()) {
+                    self.app_config.shield_level = config::normalize_shield_level(lvl as u8);
+                }
+                if let Some(b) = v.get("block3pCookies").and_then(|x| x.as_bool()) {
+                    self.app_config.block_3p_cookies = b;
+                }
+                if let Some(b) = v.get("hideCookieBanners").and_then(|x| x.as_bool()) {
+                    self.app_config.hide_cookie_banners = b;
+                }
+                if let Some(b) = v.get("stripTrackingParams").and_then(|x| x.as_bool()) {
+                    self.app_config.strip_tracking_params = b;
+                }
+                if let Some(b) = v.get("antiFingerprint").and_then(|x| x.as_bool()) {
+                    self.app_config.anti_fingerprint = b;
+                }
+                if let Some(arr) = v.get("exceptions").and_then(|x| x.as_array()) {
+                    let mut list = Vec::new();
+                    for item in arr {
+                        if let Some(d) = item.as_str().and_then(config::normalize_domain) {
+                            if !list.contains(&d) && list.len() < 256 {
+                                list.push(d);
+                            }
+                        }
+                    }
+                    self.app_config.shield_exceptions = list;
+                }
+                self.app_config.shield_total_blocked = self.shield.total_blocked();
+                self.shield.update_from_config(&self.app_config);
+                let _ = config::save_config(&self.data_root, &self.app_config);
+                self.refresh_all_tab_shield_scripts();
+                self.send_shield_sync();
+            }
+            "shield-toggle-site" => {
+                let raw_host = v.get("host").and_then(|x| x.as_str()).unwrap_or("");
+                let reload = v.get("reload").and_then(|x| x.as_bool()).unwrap_or(true);
+                if let Some((_domain, _excluded)) = self.shield.toggle_site_exception(raw_host) {
+                    let snap = self.shield.snapshot();
+                    let mut list: Vec<String> = snap.excluded_domains.into_iter().collect();
+                    list.sort();
+                    self.app_config.shield_exceptions = list;
+                    self.app_config.shield_total_blocked = self.shield.total_blocked();
+                    let _ = config::save_config(&self.data_root, &self.app_config);
+                    self.refresh_all_tab_shield_scripts();
+                    self.send_shield_sync();
+                    if reload && self.active_tab > 0 {
+                        if let Some(tab) = self.tabs.get_mut(&self.active_tab) {
+                            Self::resume_tab_if_needed(tab);
+                            let _ = tab.webview.reload();
+                        }
+                    }
+                }
+            }
             "back" => {
-                let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
-                if let Some(tab) = self.tabs.get_mut(&id) {
+                let raw_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                let target_id = if raw_id > 0 { raw_id } else { self.active_tab };
+                if let Some(tab) = self.tabs.get_mut(&target_id) {
                     Self::resume_tab_if_needed(tab);
                     unsafe {
-                        let _ = tab.webview.webview().GoBack();
+                        let mut can_back = windows::core::BOOL(0);
+                        if tab.webview.webview().CanGoBack(&mut can_back).is_ok()
+                            && can_back.as_bool()
+                        {
+                            let _ = tab.webview.webview().GoBack();
+                        }
                     }
                 }
             }
@@ -2072,7 +2304,11 @@ impl KaseApp {
             "copy-text" => {
                 let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
                 if !text.is_empty() && text.len() <= 16_384 {
-                    let _ = copy_text_to_clipboard(text);
+                    let cleaned = self
+                        .shield
+                        .strip_url_if_enabled(text)
+                        .unwrap_or_else(|| text.to_string());
+                    let _ = copy_text_to_clipboard(&cleaned);
                 }
             }
             "custom-bg-set" => {
@@ -2379,6 +2615,8 @@ impl KaseApp {
                     .unwrap_or(false);
                 let autostart = get_autostart_enabled();
                 let (default_state, is_default) = default_browser_state();
+                let shield_snap = self.shield.snapshot();
+                let shield_total = self.shield.total_blocked();
                 self.send_json(json!({
                     "op": "app-version",
                     "version": updater::CURRENT_VERSION,
@@ -2388,8 +2626,11 @@ impl KaseApp {
                     "defaultState": default_state,
                     "config": {
                         "fps": self.app_config.fps,
-                        "discardMins": self.app_config.discard_mins
-                    }
+                        "discardMins": self.app_config.discard_mins,
+                        "sleepMins": self.app_config.sleep_mins,
+                        "sleepExceptions": self.app_config.sleep_exceptions
+                    },
+                    "shield": shield_snap.to_json(shield_total)
                 }));
                 let pending: Vec<String> = self.pending_launch_urls.drain(..).collect();
                 for u in pending {
@@ -2564,6 +2805,7 @@ impl KaseApp {
                                 && !tab.pinned
                                 && !tab.busy
                                 && !tab.has_media_grant
+                                && !self.is_sleep_excluded(&tab.url)
                                 && now.duration_since(tab.last_active).as_secs() >= d_secs
                                 && !self.has_active_download_for(Some(tid))
                                 && !Self::is_tab_playing_audio(tab)
@@ -2573,21 +2815,35 @@ impl KaseApp {
                     for tid in to_discard {
                         drain_pending_perms(Some(tid));
                         self.tabs.remove(&tid);
+                        self.shield.remove_tab(tid);
                         self.send_json(json!({ "op": "tab-discarded", "id": tid }));
                     }
                 }
 
-                // Fase B: Soft low-memory + TrySuspend sulle schede inattive rimanenti.
-                let threshold_secs: u64 = match self.memory_mode {
-                    2 => 60,
-                    1 => 300,
-                    _ => return,
+                // Fase B: Soft low-memory + TrySuspend (Tab Sleeping) sulle schede inattive rimanenti.
+                let threshold_secs: u64 = if self.app_config.sleep_mins > 0 {
+                    self.app_config.sleep_mins as u64 * 60
+                } else {
+                    match self.memory_mode {
+                        2 => 60,
+                        1 => 300,
+                        _ => return,
+                    }
                 };
+                if self.app_config.sleep_mins == 0 && self.memory_mode == 0 {
+                    return;
+                }
                 let active_dl_any: Vec<u64> = self
                     .tabs
                     .keys()
                     .copied()
                     .filter(|&tid| self.has_active_download_for(Some(tid)))
+                    .collect();
+                let sleep_excluded_ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|(_, tab)| self.is_sleep_excluded(&tab.url))
+                    .map(|(&tid, _)| tid)
                     .collect();
                 let proxy = self.proxy.clone();
                 for (&id, tab) in &mut self.tabs {
@@ -2599,6 +2855,7 @@ impl KaseApp {
                         || tab.busy
                         || tab.has_media_grant
                         || active_dl_any.contains(&id)
+                        || sleep_excluded_ids.contains(&id)
                     {
                         continue;
                     }
@@ -2711,9 +2968,32 @@ impl KaseApp {
                     }
                 }
             }
+            "__nav_clean" => {
+                if let Some(clean_url) = v.get("url").and_then(|x| x.as_str()) {
+                    let url: String = clean_url.chars().take(8192).collect();
+                    self.shield.set_tab_url(id, &url);
+                    if let Some(tab) = self.tabs.get_mut(&id) {
+                        tab.url = url.clone();
+                        tab.busy = true;
+                        let _ = tab.webview.load_url(&url);
+                    }
+                    self.send_tab_state(id, 0, true);
+                }
+            }
+            "__shield_block" => {
+                let count = v.get("tabCount").and_then(|x| x.as_u64()).unwrap_or_else(|| self.shield.tab_blocked(id));
+                let total = v.get("total").and_then(|x| x.as_u64()).unwrap_or_else(|| self.shield.total_blocked());
+                self.send_json(json!({
+                    "op": "shield-stats",
+                    "id": id,
+                    "count": count,
+                    "total": total
+                }));
+            }
             "__nav" => {
                 if let Some(raw_url) = v.get("url").and_then(|x| x.as_str()) {
                     let url: String = raw_url.chars().take(8192).collect();
+                    self.shield.set_tab_url(id, &url);
                     if let Some(tab) = self.tabs.get_mut(&id) {
                         if extract_origin(&tab.url) != extract_origin(&url) {
                             tab.has_media_grant = false;
@@ -2722,11 +3002,13 @@ impl KaseApp {
                         tab.busy = true;
                     }
                     self.send_tab_state(id, 0, true);
+                    self.send_shield_stats(id);
                 }
             }
             "__source" => {
                 if let Some(raw_url) = v.get("url").and_then(|x| x.as_str()) {
                     let url: String = raw_url.chars().take(8192).collect();
+                    self.shield.set_tab_url(id, &url);
                     let changed = self.tabs.get_mut(&id).map(|tab| {
                         if tab.url == url {
                             false
@@ -2737,6 +3019,7 @@ impl KaseApp {
                     });
                     if changed == Some(true) {
                         self.send_tab_state(id, 2, true);
+                        self.send_shield_stats(id);
                     }
                 }
             }
@@ -2747,14 +3030,20 @@ impl KaseApp {
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.busy = false;
                     let url = tab.url.clone();
+                    let can_back = tab.can_back;
+                    let can_next = tab.can_next;
                     // Ignora 0 (HTTP 4xx/5xx come Cloudflare 403/503 o 404), 9 (ConnectionAborted) e 14 (OperationCanceled).
                     if success || reason == 0 || reason == 9 || reason == 14 || http_status >= 400 {
                         self.send_tab_state(id, 1, true);
                     } else {
+                        let is_cert_error = (1..=5).contains(&reason);
                         self.send_json(json!({
                             "op": "network",
                             "id": id,
                             "reason": reason,
+                            "certError": is_cert_error,
+                            "back": can_back,
+                            "next": can_next,
                             "url": url
                         }));
                     }
@@ -3015,7 +3304,9 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         apply_native_win11_frame(&window);
 
         let ui_dir = self.ui_dir.clone();
-        let canon_ui = fs::canonicalize(&ui_dir).unwrap_or_else(|_| ui_dir.clone());
+        let canon_ui = fs::canonicalize(&ui_dir)
+            .map(strip_verbatim_prefix)
+            .unwrap_or_else(|_| strip_verbatim_prefix(ui_dir.clone()));
         let canon_ui_ov = canon_ui.clone();
         let fav_dir = self.data_root.join("Favicons");
         let _ = fs::create_dir_all(&fav_dir);
@@ -3243,12 +3534,13 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                     return;
                 }
                 let candidate = canon_ui.join(rel);
-                let Ok(real) = fs::canonicalize(&candidate) else {
+                let Ok(real_raw) = fs::canonicalize(&candidate) else {
                     if let Ok(resp) = Response::builder().status(404).body(Cow::Owned(Vec::new())) {
                         responder.respond(resp);
                     }
                     return;
                 };
+                let real = strip_verbatim_prefix(real_raw);
                 if !real.starts_with(&canon_ui) {
                     if let Ok(resp) = Response::builder().status(403).body(Cow::Owned(Vec::new())) {
                         responder.respond(resp);
@@ -3572,10 +3864,11 @@ impl KaseApp {
                     return;
                 }
                 let candidate = ui_dir.join(rel);
-                let Ok(real) = fs::canonicalize(&candidate) else {
+                let Ok(real_raw) = fs::canonicalize(&candidate) else {
                     respond(404, None, Vec::new());
                     return;
                 };
+                let real = strip_verbatim_prefix(real_raw);
                 if !real.starts_with(&ui_dir) {
                     respond(403, None, Vec::new());
                     return;
@@ -4106,6 +4399,15 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(out)
+}
+
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
 }
 
 fn is_safe_rel_path(rel: &str) -> bool {
