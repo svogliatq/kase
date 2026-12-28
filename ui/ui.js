@@ -1711,7 +1711,7 @@ function extraSettings(){
  return [group(sleepRow,discardRow),sleepExBox,item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),browserCard()]
 }
 function domainListEditor(title,items,onChange){
- const wrap=el('div','','set');
+ const wrap=el('div','','set domainCard');
  wrap.append(el('strong',title));
  const row=el('div','','domainAddRow');
  const inp=el('input');inp.type='text';inp.placeholder='es. twitch.tv';
@@ -2258,7 +2258,7 @@ function settings(section=0){
  }
  outfitRow.append(outfitCards);
  const importBtn=item('download',t3('Importa da altri browser','Import from other browsers','Импорт из других браузеров'),()=>importPanel(false,()=>settings(0)),t3('Rilevamento automatico','Auto-detect','Автопоиск'));
- const backupCard=el('div','','set backupCard');
+ const backupCard=el('div','','backupCard');
  backupCard.append(
    el('strong',t3('Backup e ripristino configurazione','Backup & restore configuration','Резервное копирование настроек')),
    el('p',t3('Include preferiti, whitelist KASE Shield, outfit di Luna e preferenze principali.','Includes bookmarks, KASE Shield whitelist, Luna outfit and main preferences.','Включает закладки, исключения Shield, образ и основные настройки.'),'fine')
