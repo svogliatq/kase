@@ -1171,7 +1171,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.2';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.3';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -2258,15 +2258,18 @@ function settings(section=0){
  }
  outfitRow.append(outfitCards);
  const importBtn=item('download',t3('Importa da altri browser','Import from other browsers','Импорт из других браузеров'),()=>importPanel(false,()=>settings(0)),t3('Rilevamento automatico','Auto-detect','Автопоиск'));
- const backupCard=el('div','','set');
- backupCard.append(el('strong',t3('Backup e ripristino configurazione','Backup & restore configuration','Резервное копирование настроек')));
+ const backupCard=el('div','','set backupCard');
+ backupCard.append(
+   el('strong',t3('Backup e ripristino configurazione','Backup & restore configuration','Резервное копирование настроек')),
+   el('p',t3('Include preferiti, whitelist KASE Shield, outfit di Luna e preferenze principali.','Includes bookmarks, KASE Shield whitelist, Luna outfit and main preferences.','Включает закладки, исключения Shield, образ и основные настройки.'),'fine')
+ );
  const backupRow=el('div','','backupRow');
  backupRow.append(
    button(t3('Esporta JSON','Export JSON','Экспорт JSON'),exportConfigJson,'action'),
    button(t3('Importa JSON','Import JSON','Импорт JSON'),importConfigJsonFile,'action')
  );
  const importHtmlBtn=button(t3('Importa preferiti (bookmarks.html)','Import bookmarks (bookmarks.html)','Импорт закладок (bookmarks.html)'),importBookmarksHtmlFile,'action');
- backupCard.append(backupRow,importHtmlBtn,el('p',t3('Include preferiti, whitelist KASE Shield, outfit di Luna e preferenze principali.','Includes bookmarks, KASE Shield whitelist, Luna outfit and main preferences.','Включает закладки, исключения Shield, образ и основные настройки.'),'fine'));
+ backupCard.append(backupRow,importHtmlBtn);
  const panels=[
   [defaults,importBtn,backupCard,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],
   [heading('Поиск и часы'),group(engineRow,clockRows.children[2],timeRow,clockRows.children[0],clockRows.children[1]),shortcuts,cmd,reset(1)],
