@@ -80,6 +80,8 @@ mod imp {
     use std::ffi::{c_void, OsStr};
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
 
     type Handle = *mut c_void;
 
@@ -144,11 +146,37 @@ mod imp {
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
     struct Rect {
         left: i32,
         top: i32,
         right: i32,
         bottom: i32,
+    }
+
+    #[derive(Clone, Copy)]
+    struct FullscreenSaved {
+        was_maximized: bool,
+        normal_rect: Rect,
+        style: isize,
+        ex_style: isize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct WindowPlacement {
+        length: u32,
+        flags: u32,
+        show_cmd: u32,
+        pt_min_position: Point,
+        pt_max_position: Point,
+        rc_normal_position: Rect,
     }
 
     #[repr(C)]
@@ -183,7 +211,451 @@ mod imp {
     #[link(name = "user32")]
     extern "system" {
         fn MonitorFromRect(rc: *const Rect, flags: u32) -> Handle;
+        fn MonitorFromWindow(hwnd: Handle, flags: u32) -> Handle;
         fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
+        fn GetWindowRect(hwnd: Handle, rc: *mut Rect) -> i32;
+        fn GetClientRect(hwnd: Handle, rc: *mut Rect) -> i32;
+        fn GetWindowPlacement(hwnd: Handle, lpwndpl: *mut WindowPlacement) -> i32;
+        fn ShowWindow(hwnd: Handle, n_cmd_show: i32) -> i32;
+        fn IsZoomed(hwnd: Handle) -> i32;
+        fn GetDpiForWindow(hwnd: Handle) -> u32;
+        fn FillRect(hdc: Handle, rc: *const Rect, brush: Handle) -> i32;
+        fn InvalidateRect(hwnd: Handle, rc: *const Rect, erase: i32) -> i32;
+        fn CallWindowProcW(
+            prev: isize,
+            hwnd: Handle,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateSolidBrush(colorref: u32) -> Handle;
+        fn GetStockObject(index: i32) -> Handle;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CreateStreamOnHGlobal(
+            hglobal: Handle,
+            delete_on_release: i32,
+            ppstm: *mut *mut c_void,
+        ) -> i32;
+        fn GetHGlobalFromStream(pstm: *mut c_void, phglobal: *mut Handle) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalSize(hmem: Handle) -> usize;
+        fn GlobalLock(hmem: Handle) -> *mut c_void;
+        fn GlobalUnlock(hmem: Handle) -> i32;
+    }
+
+    static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
+    static IS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+    static FULLSCREEN_SIZE: AtomicU64 = AtomicU64::new(0);
+    static FS_SAVED: OnceLock<Mutex<Option<FullscreenSaved>>> = OnceLock::new();
+    static DARK_BRUSH: AtomicIsize = AtomicIsize::new(0);
+
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    const WM_NCHITTEST: u32 = 0x0084;
+    const BLACK_BRUSH: i32 = 4;
+
+    const HTCLIENT: isize = 1;
+    const SW_SHOWMAXIMIZED: i32 = 3;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+
+    const HTLEFT: isize = 10;
+    const HTRIGHT: isize = 11;
+    const HTTOP: isize = 12;
+    const HTTOPLEFT: isize = 13;
+    const HTTOPRIGHT: isize = 14;
+    const HTBOTTOM: isize = 15;
+    const HTBOTTOMLEFT: isize = 16;
+    const HTBOTTOMRIGHT: isize = 17;
+
+    #[repr(C)]
+    struct NcCalcSizeParams {
+        rgrc: [Rect; 3],
+        lppos: *const c_void,
+    }
+
+    unsafe extern "system" fn borderless_wndproc(
+        hwnd: Handle,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        match msg {
+            WM_ERASEBKGND => {
+                let mut rc = Rect::default();
+                if GetClientRect(hwnd, &mut rc) != 0 {
+                    let brush = if IS_FULLSCREEN.load(Ordering::Relaxed) {
+                        GetStockObject(BLACK_BRUSH)
+                    } else {
+                        let cached = DARK_BRUSH.load(Ordering::Relaxed);
+                        if cached != 0 {
+                            cached as Handle
+                        } else {
+                            // COLORREF = 0x00BBGGRR -> #09090b
+                            let b = CreateSolidBrush(0x000B_0909);
+                            if !b.is_null() {
+                                let _ = DARK_BRUSH.compare_exchange(
+                                    0,
+                                    b as isize,
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                );
+                                b
+                            } else {
+                                GetStockObject(BLACK_BRUSH)
+                            }
+                        }
+                    };
+                    if !brush.is_null() {
+                        let _ = FillRect(wparam as Handle, &rc, brush);
+                        return 1;
+                    }
+                }
+            }
+            WM_NCCALCSIZE => {
+                if IS_FULLSCREEN.load(Ordering::Acquire) {
+                    if wparam != 0 {
+                        return 0;
+                    }
+                } else if wparam != 0 && IsZoomed(hwnd) != 0 && lparam != 0 {
+                    let params = &mut *(lparam as *mut NcCalcSizeParams);
+                    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    if !mon.is_null() {
+                        let mut mi = MonitorInfo {
+                            cb_size: size_of::<MonitorInfo>() as u32,
+                            ..MonitorInfo::default()
+                        };
+                        if GetMonitorInfoW(mon, &mut mi) != 0 {
+                            params.rgrc[0] = mi.rc_work;
+                            return 0;
+                        }
+                    }
+                }
+            }
+            WM_NCHITTEST => {
+                if IS_FULLSCREEN.load(Ordering::Acquire) || IsZoomed(hwnd) != 0 {
+                    return HTCLIENT;
+                }
+                {
+                    let mut rc = Rect::default();
+                    if GetWindowRect(hwnd, &mut rc) != 0 {
+                        let x = (lparam & 0xFFFF) as i16 as i32;
+                        let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                        let raw_dpi = GetDpiForWindow(hwnd);
+                        let dpi = if raw_dpi > 0 { raw_dpi as i32 } else { 96 };
+                        let border = ((7 * dpi + 48) / 96).max(6);
+
+                        let left = x >= rc.left && x < rc.left + border;
+                        let right = x < rc.right && x >= rc.right - border;
+                        let top = y >= rc.top && y < rc.top + border;
+                        let bottom = y < rc.bottom && y >= rc.bottom - border;
+
+                        if top && left {
+                            return HTTOPLEFT;
+                        }
+                        if top && right {
+                            return HTTOPRIGHT;
+                        }
+                        if bottom && left {
+                            return HTBOTTOMLEFT;
+                        }
+                        if bottom && right {
+                            return HTBOTTOMRIGHT;
+                        }
+                        if left {
+                            return HTLEFT;
+                        }
+                        if right {
+                            return HTRIGHT;
+                        }
+                        if top {
+                            return HTTOP;
+                        }
+                        if bottom {
+                            return HTBOTTOM;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let prev = ORIG_WNDPROC.load(Ordering::Acquire);
+        if prev != 0 {
+            CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+        } else {
+            0
+        }
+    }
+
+    pub fn install_borderless_subclass(hwnd: Handle) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+        if hwnd.is_null() {
+            return;
+        }
+        let target = hwnd as isize;
+        if SUBCLASSED_HWND
+            .compare_exchange(0, target, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        unsafe {
+            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, borderless_wndproc as *const () as usize as isize);
+            if prev != 0 {
+                ORIG_WNDPROC.store(prev, Ordering::Release);
+            } else {
+                SUBCLASSED_HWND.store(0, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn get_fullscreen_size() -> Option<(u32, u32)> {
+        let packed = FULLSCREEN_SIZE.load(Ordering::Acquire);
+        if packed == 0 {
+            return None;
+        }
+        let w = (packed >> 32) as u32;
+        let h = (packed & 0xFFFF_FFFF) as u32;
+        if w > 0 && h > 0 {
+            Some((w, h))
+        } else {
+            None
+        }
+    }
+
+    pub fn set_fullscreen_frame(hwnd: Handle, on: bool) -> Option<(u32, u32)> {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+            SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_MAXIMIZEBOX,
+            WS_MINIMIZEBOX, WS_THICKFRAME,
+        };
+        if hwnd.is_null() {
+            return None;
+        }
+        unsafe {
+            if on {
+                let mut mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if mon.is_null() {
+                    mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+                }
+                if mon.is_null() {
+                    return None;
+                }
+                let mut mi = MonitorInfo {
+                    cb_size: size_of::<MonitorInfo>() as u32,
+                    ..MonitorInfo::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi) == 0 {
+                    return None;
+                }
+                let mon_rc = mi.rc_monitor;
+                let mon_w = (mon_rc.right - mon_rc.left).max(1);
+                let mon_h = (mon_rc.bottom - mon_rc.top).max(1);
+
+                let was_maximized = IsZoomed(hwnd) != 0;
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let mut wp = WindowPlacement {
+                    length: size_of::<WindowPlacement>() as u32,
+                    ..WindowPlacement::default()
+                };
+                let normal_rect = if GetWindowPlacement(hwnd, &mut wp) != 0
+                    && wp.rc_normal_position.right > wp.rc_normal_position.left
+                    && wp.rc_normal_position.bottom > wp.rc_normal_position.top
+                {
+                    wp.rc_normal_position
+                } else {
+                    let mut wr = Rect::default();
+                    let _ = GetWindowRect(hwnd, &mut wr);
+                    wr
+                };
+
+                if let Ok(mut guard) = FS_SAVED.get_or_init(|| Mutex::new(None)).lock() {
+                    if guard.is_none() {
+                        *guard = Some(FullscreenSaved {
+                            was_maximized,
+                            normal_rect,
+                            style,
+                            ex_style,
+                        });
+                    }
+                }
+
+                IS_FULLSCREEN.store(true, Ordering::SeqCst);
+                FULLSCREEN_SIZE.store(((mon_w as u64) << 32) | (mon_h as u64), Ordering::SeqCst);
+
+                // WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER | WS_DLGFRAME
+                const FS_STRIP_STYLE: isize = 0x01CF_0000;
+                // WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+                const FS_KEEP_STYLE: isize = 0x1600_0000;
+                // WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE
+                const FS_STRIP_EX: isize = 0x0002_0301;
+
+                let fs_style = (style & !FS_STRIP_STYLE) | FS_KEEP_STYLE;
+                let fs_ex = ex_style & !FS_STRIP_EX;
+                let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, fs_style);
+                let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, fs_ex);
+
+                let corner: i32 = 1; // DWMWCP_DONOTROUND
+                let border_color: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    33, // DWMWA_WINDOW_CORNER_PREFERENCE
+                    &corner as *const _ as *const c_void,
+                    size_of::<i32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    34, // DWMWA_BORDER_COLOR
+                    &border_color as *const _ as *const c_void,
+                    size_of::<u32>() as u32,
+                );
+                let _ = SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    mon_rc.left,
+                    mon_rc.top,
+                    mon_w,
+                    mon_h,
+                    SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+                let _ = InvalidateRect(hwnd, std::ptr::null(), 1);
+                Some((mon_w as u32, mon_h as u32))
+            } else {
+                IS_FULLSCREEN.store(false, Ordering::SeqCst);
+                FULLSCREEN_SIZE.store(0, Ordering::SeqCst);
+                let saved = FS_SAVED
+                    .get()
+                    .and_then(|m| m.lock().ok().and_then(|mut g| g.take()));
+
+                let corner: i32 = 2; // DWMWCP_ROUND
+                let border_color: u32 = 0xFFFF_FFFF; // DWMWA_COLOR_DEFAULT
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    33, // DWMWA_WINDOW_CORNER_PREFERENCE
+                    &corner as *const _ as *const c_void,
+                    size_of::<i32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    34, // DWMWA_BORDER_COLOR
+                    &border_color as *const _ as *const c_void,
+                    size_of::<u32>() as u32,
+                );
+
+                if let Some(s) = saved {
+                    let nr_w = (s.normal_rect.right - s.normal_rect.left).max(640);
+                    let nr_h = (s.normal_rect.bottom - s.normal_rect.top).max(480);
+                    if s.was_maximized {
+                        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, s.style & !0x0100_0000);
+                        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, s.ex_style);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            s.normal_rect.left,
+                            s.normal_rect.top,
+                            nr_w,
+                            nr_h,
+                            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                        );
+                        let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                        );
+                    } else {
+                        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, s.style);
+                        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, s.ex_style);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            s.normal_rect.left,
+                            s.normal_rect.top,
+                            nr_w,
+                            nr_h,
+                            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                        );
+                    }
+                } else {
+                    let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                    let _ = SetWindowLongPtrW(
+                        hwnd,
+                        GWL_STYLE,
+                        style | ((WS_THICKFRAME | WS_MAXIMIZEBOX | WS_MINIMIZEBOX) as isize),
+                    );
+                    let _ = SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                    );
+                }
+                let _ = InvalidateRect(hwnd, std::ptr::null(), 1);
+                None
+            }
+        }
+    }
+
+    pub fn create_hglobal_istream() -> Option<windows::Win32::System::Com::IStream> {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::IStream;
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe { CreateStreamOnHGlobal(std::ptr::null_mut(), 1, &mut raw) };
+        if hr < 0 || raw.is_null() {
+            return None;
+        }
+        Some(unsafe { IStream::from_raw(raw) })
+    }
+
+    pub fn read_hglobal_istream(stream: &windows::Win32::System::Com::IStream) -> Option<Vec<u8>> {
+        use windows::core::Interface;
+        const MAX_PREVIEW_BYTES: usize = 12 * 1024 * 1024;
+        unsafe {
+            let mut hmem: Handle = std::ptr::null_mut();
+            let hr = GetHGlobalFromStream(stream.as_raw(), &mut hmem);
+            if hr < 0 || hmem.is_null() {
+                return None;
+            }
+            let len = GlobalSize(hmem);
+            if len < 4 || len > MAX_PREVIEW_BYTES {
+                return None;
+            }
+            let ptr = GlobalLock(hmem) as *const u8;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut bytes = std::slice::from_raw_parts(ptr, len).to_vec();
+            let _ = GlobalUnlock(hmem);
+            if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+                if let Some(pos) = bytes.windows(2).rposition(|w| w[0] == 0xFF && w[1] == 0xD9) {
+                    bytes.truncate(pos + 2);
+                }
+                Some(bytes)
+            } else {
+                None
+            }
+        }
     }
 
     pub struct JobGuard {
@@ -354,13 +826,6 @@ mod imp {
 
     #[repr(C)]
     #[derive(Default)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
     struct Msg {
         hwnd: Handle,
         message: u32,
@@ -414,8 +879,24 @@ mod imp {
 
     pub fn show_error_dialog(_title: &str, _text: &str) {}
     pub fn pump_win32_messages() {}
+    pub fn install_borderless_subclass(_hwnd: *mut core::ffi::c_void) {}
+    pub fn get_fullscreen_size() -> Option<(u32, u32)> {
+        None
+    }
+    pub fn set_fullscreen_frame(_hwnd: *mut core::ffi::c_void, _on: bool) -> Option<(u32, u32)> {
+        None
+    }
 }
 
+#[cfg(target_os = "windows")]
 pub use imp::{
-    clamp_window_state, pump_win32_messages, show_error_dialog, trim_working_set_safe, JobGuard,
+    clamp_window_state, create_hglobal_istream, get_fullscreen_size, install_borderless_subclass,
+    pump_win32_messages, read_hglobal_istream, set_fullscreen_frame, show_error_dialog,
+    trim_working_set_safe, JobGuard,
+};
+
+#[cfg(not(target_os = "windows"))]
+pub use imp::{
+    clamp_window_state, get_fullscreen_size, install_borderless_subclass, pump_win32_messages,
+    set_fullscreen_frame, show_error_dialog, trim_working_set_safe, JobGuard,
 };

@@ -11,12 +11,12 @@
 
 ---
 
-## Funzionalità principali (`0.5.1`)
+## Funzionalità principali (`0.5.2`)
 
-- **Host nativo in Rust (`winit` + `wry` / WebView2)**: ~22 MB di RAM host, pacchetto portabile sotto **1 MB** (`KASE.exe` + `ui/`), finestra borderless Windows 11 con angoli arrotondati e Snap Layouts.
-- **Motore Overlay Nativo**: pillola permessi (microfono/fotocamera), Toast e suggerimenti barra indirizzi flottanti sopra qualsiasi sito o video senza mai nascondere la scheda attiva (**0% CPU/GPU a riposo**, zero `backdrop-filter`).
+- **Host nativo in Rust (`winit` + `wry` / WebView2)**: ~22 MB di RAM host, pacchetto portabile leggero (`KASE.exe` + `ui/`), finestra borderless Windows 11 con ridimensionamento nativo sui 4 lati/angoli (`WM_NCHITTEST`), doppio clic massimizza/ripristina, angoli arrotondati e Snap Layouts.
+- **Motore Overlay Nativo & Preview Live**: pillola permessi (microfono/fotocamera), Toast e suggerimenti barra indirizzi flottanti sopra qualsiasi sito o video senza mai nascondere la scheda attiva (**0% CPU/GPU a riposo**, zero `backdrop-filter`), e pannelli KASE con anteprima live della pagina sottostante (mai schermo nero).
 - **Estensioni Chromium MV3**: importa e gestisci estensioni (uBlock Origin Lite, SponsorBlock, Dark Reader, Keepa, ecc.) con attivazione/rimozione live.
-- **Importatore Multi-Browser**: importa selettivamente preferiti, cronologia, schede aperte (lazy) ed estensioni da Brave, Chrome, Edge, Opera, Vivaldi e Firefox.
+- **Importatore Multi-Browser Dinamico (opt-in)**: rileva automaticamente tutti i profili Chromium e Firefox presenti sul PC e importa in sicurezza preferiti, cronologia, schede aperte (lazy) ed estensioni anche con i browser aperti.
 - **Zero-Lag Gaming & Risparmio RAM**: sospensione reale delle schede inattive (`TrySuspend` / `Resume`) escludendo audio in background e permessi attivi, pausa automatica delle animazioni su perdita di focus/minimizzazione, pre-warming `ICoreWebView2Environment` e rilevamento proxy per avvii e ricerche istantanee.
 - **Aggiornamenti automatici in-app**: controllo silenzioso sulle GitHub Releases e aggiornamento in 1 clic senza perdere schede, preferiti, cronologia o sessioni.
 - **Multilingua**: rilevamento automatico della lingua di sistema (`Italiano`, `English`, `Русский`) con cambio istantaneo senza riavvio.

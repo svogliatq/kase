@@ -14,15 +14,15 @@ Piano evolutivo di **KASE** (Rust + WebView2) dalla `0.5.1` alla `1.0.0`, manten
 - **Fix salto sfondo Home**: rimossa la transizione indesiderata al ripristino da minimizzato e ignorati i resize `0×0`.
 - **Refresh icona Windows**: `kase-<hash8>.ico` versionato nell'updater + `SHChangeNotify` al cambio versione.
 
-## v0.5.2 — Bug Bloccanti Win32, Web & QA
-- **Ridimensionamento finestra sui 4 lati e angoli (`WM_NCHITTEST`)**.
-- **Doppio clic sulla barra libera** per passare da massimizzato a finestra.
-- **Fix scia bianca sui 4 bordi in Fullscreen** su YouTube/streaming.
-- **Fix pagina web che diventa nera** aprendo i 3 puntini o i pannelli proprietari.
-- **Fix clic sul logo "Kase" in alto a sinistra** che cancella la pagina senza poter tornare indietro.
-- **Fix siti chiari (Pinterest/Vinted)** + verifica DRM/OAuth/PDF.
-- **Logo "K" pulito in barra schede** (`ui/mark.svg` allineato a `kase.ico`) + cursori nativi Windows.
-- **Importazione browser opt-in** (copia sicura SQLite a browser aperti) con rilevamento dinamico di tutti i browser Chromium presenti sul PC + Firefox (rimuovendo l'elenco fisso incoerente di 4 nomi).
+## v0.5.2 — Bug Bloccanti Win32, Web & QA (Completata)
+- **Ridimensionamento finestra sui 4 lati e angoli (`WM_NCHITTEST`)** con subclassing Win32 DPI-aware e `WM_NCCALCSIZE` pulito da massimizzato.
+- **Doppio clic sulla barra libera** per passare da massimizzato a finestra e viceversa (drag avviato solo dopo soglia movimento `4 px`).
+- **Fix scia bianca sui 4 bordi in Fullscreen** su YouTube/streaming (copertura monitor pixel-perfect, `chrome` nascosta, `WM_ERASEBKGND` nero puro, `DWMWA_BORDER_COLOR` azzerato).
+- **Fix pagina web che diventa nera** aprendo i 3 puntini o i pannelli proprietari (`CapturePreview` JPEG in RAM su `#tabBackdrop` prima di nascondere la WebView2 attiva).
+- **Fix clic sul logo "Kase" in alto a sinistra** e pulsante Home non distruttivo (nuova scheda/Home esistente dal logo, `returnUrl` ripristinabile con Indietro da Home).
+- **Fix siti chiari (Pinterest/Vinted)** con sfondo tab opaco `(255, 255, 255, 255)` + verifica DRM/OAuth/PDF.
+- **Logo "K" pulito in barra schede** (`ui/mark.svg` allineato a `kase.ico` senza bordo grigio) + cursori nativi Windows.
+- **Importazione browser opt-in** (copia sicura SQLite/WAL/SHM/Bookmarks/Sessions a browser aperti) con rilevamento dinamico di tutti i browser Chromium presenti sul PC + tutti i profili Firefox (rimosso elenco fisso incoerente di 4 nomi).
 
 ## v0.5.3 — Animazioni "Stile Apple" & Polish UI
 - **Unificazione animazioni apertura/chiusura** usando solo `transform` + `opacity` (eliminazione delle animazioni su `width`/`height` che schiacciano o spostano il testo in chiusura su Cronologia, Modifica sito, 3 puntini e pannelli).

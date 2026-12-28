@@ -5,7 +5,7 @@
 :root[data-tone=rose]{--accent:#ffbacd;--glow:241,83,133}
 :root[data-zoom=large]{--zoom:1.08}
 :root[data-zoom=close]{--zoom:1.17}
-body,h1,h2,p{margin:0}body{overflow:hidden}
+body,h1,h2,p{margin:0}body{overflow:hidden;cursor:default;user-select:none}
 button,input,select,textarea{font:inherit;color:inherit;background:transparent;border:0;outline:none;padding:0}
 button,[data-i],form,nav,#titlebar,#tabs,#win,footer,.top,.line,:is(.tab,.departing),.controls{display:flex;align-items:center}
 button{justify-content:center;cursor:pointer;flex:none;border-radius:9px;width:34px;height:34px;color:#ceced6;transition:background .16s,color .16s,opacity .16s,transform .16s cubic-bezier(.22,1,.36,1)}
@@ -14,7 +14,11 @@ button:focus-visible,select:focus-visible,:is(.tab,.departing):focus-visible,tex
 svg{width:18px;height:18px;flex:none;display:block}
 header{height:var(--top);background:#101013;position:relative;z-index:2;border-bottom:1px solid var(--line)}
 #titlebar{height:42px;background:#09090b;padding-left:9px;gap:7px}
-#logo img{width:24px}#logo{margin-right:4px}
+#logo{position:relative;width:38px;height:33px;border-radius:9px;margin-right:4px;padding:0;flex:none;background:transparent}
+#logo img{width:22px;height:22px;display:block;border-radius:5px}
+#logo:hover:not(.active){background:#161617}
+#logo.active{background:linear-gradient(#29292e,#202025);box-shadow:inset 0 0 0 1px #ffffff24,0 0 0 1px rgba(var(--glow),.24)}
+#logo.active::after{content:'';position:absolute;left:9px;right:9px;bottom:2px;height:2px;border-radius:2px;background:var(--accent)}
 #tabs{gap:4px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;align-self:stretch}
 :is(.tab,.departing){padding:0 6px 0 13px;gap:10px;width:229px;min-width:113px;flex-shrink:1;height:33px;border-radius:9px;cursor:pointer;font-size:12px;color:#aaa;transition:background .16s}
 :is(.tab,.departing).active{background:linear-gradient(#29292e,#202025);box-shadow:inset 0 0 0 1px #ffffff0f;color:white}:is(.tab,.departing):not(.active):hover{background:#161617}
@@ -109,7 +113,7 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 @media(max-width:1130px){#quick{gap:1.25vw}#center{width:45%;left:73%}#searchForm{padding-left:12px;gap:23px}#provider:after{left:72px}}
 @media(max-aspect-ratio: 13/10){#portrait{right:-10%}#visual{width:57%}}
 @media(max-width:750px){
-:root{--top:88px}#win,#drag,#next,#home,#privacy,.sep,#recents{display:none}nav{padding:0 5px;gap:0;height:45px}#urlForm{margin:0 4px}#titlebar{padding:0 7px}#tabs{flex:1}:is(.tab,.departing){max-width:210px}
+:root{--top:88px}#win,#drag,#next,#privacy,.sep,#recents{display:none}nav{padding:0 5px;gap:0;height:45px}#urlForm{margin:0 4px}#titlebar{padding:0 7px}#tabs{flex:1}:is(.tab,.departing){max-width:210px}
 #visual{width:100%;mask-image:linear-gradient(black 32%,transparent 65%)}#portrait{height:max(70%,102vw);right:-5%;top:0;transform:scale(var(--zoom))}
 #center{left:50%;width:90%;top:66%}#quick{gap:2.4vw}h1{width:80%;margin-bottom:12px}#clock{top:2%;right:4%}#quick .quick{width:14vw}
 #date{display:none}#clock time{font-size:23px}
@@ -331,8 +335,10 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 #panel.compact .item{border:none;background:transparent;height:35px;min-height:35px;padding:0 10px;font-size:13px;border-radius:8px}
 #panel.compact .item:is(:hover,:focus-visible){background:rgba(var(--glow),.12)}
 #panel.compact .item:nth-child(4),#panel.compact .item:nth-last-child(3){margin-top:5px;border-top:1px solid var(--line)}
-#panel.overSite{border-radius:0;box-shadow:none;background:#151519;animation:none}
-#panel.overSite::backdrop{background:transparent}
+#panel.overSite{border-radius:20px;background:linear-gradient(150deg,#1c1c22,#101013 60%);box-shadow:0 24px 80px #0009;animation:none}
+#panel.side.compact.overSite{border-radius:16px}
+#panel.overSite::backdrop{background:rgba(0,0,0,.38)}
+#panel.compact.overSite::backdrop{background:rgba(0,0,0,.14)}
 
 :root{--ui-speed:330ms}
 :root[data-speed=slow]{--ui-speed:490ms}
@@ -442,7 +448,7 @@ body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!impo
 /* KASE 0.1.0 polish, responsive fixes, and GPU overdraw relief */
 :root[data-no-intro="1"] #intro{display:none!important}
 #meteors i:before{box-shadow:0 0 10px 2px rgba(var(--glow),.65)}
-#logo img{width:26px;height:26px;display:block}
+#logo img{width:22px;height:22px;display:block;border-radius:5px}
 #versionTab{min-width:60px;width:auto;padding:0 10px;white-space:nowrap}
 @media(min-aspect-ratio:21/10){#portrait{height:max(100%,min(52.1vw,122dvh));top:29%;transform:translateY(-29%) scale(var(--zoom))}}
 @media(min-width:751px){#portrait{right:calc(10% + (var(--zoom) - 1)*46%);height:max(100%,min(52.1vw,122dvh))}}
@@ -452,7 +458,7 @@ body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!impo
   #win{display:flex!important}
   #win button{width:38px;height:42px}
   #drag{display:flex!important;min-width:24px}
-  #versionTab,#palette,.sep,#next,#home,#privacy,#recents{display:none}
+  #versionTab,#palette,.sep,#next,#privacy,#recents{display:none}
   nav{padding:0 6px;gap:2px;height:52px}
   #titlebar{padding:0 0 0 7px}
   #tabs{flex:0 1 auto}
@@ -648,3 +654,14 @@ body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!impo
 .fpsRange::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:15px;height:15px;border-radius:50%;background:var(--accent);border:2px solid #16161c;cursor:pointer;transition:transform .14s ease}
 .fpsRange::-webkit-slider-thumb:hover{transform:scale(1.12)}
 .fpsTicks{grid-column:1 / -1;display:flex;justify-content:space-between;font-size:10.5px;color:var(--muted);padding:0 2px;font-variant-numeric:tabular-nums}
+
+/* KASE 0.5.2: Live tab backdrop under panels & native Windows cursor audit */
+#tabBackdrop{position:fixed;left:0;top:var(--top);width:100vw;height:calc(100dvh - var(--top));object-fit:fill;pointer-events:none;z-index:1;background:#fff}
+.importHead{flex-wrap:wrap}
+h1,h2,h3,h4,p,label,#drag,.fine,.version,.hintTitle,.categoryTitle,.extMeta{cursor:default}
+button,select,summary,.tab,.departing,input[type=checkbox],input[type=range],.line:has(>input[type=checkbox]),#updatesPage .changes label{cursor:pointer}
+button:disabled,select:disabled,input[type=checkbox]:disabled,input[type=range]:disabled{cursor:default}
+#status{cursor:default}
+.hasPage #status{cursor:pointer}
+input,textarea,.cut,.exactOrigin,#privateNote{cursor:text;user-select:text}
+input[type=checkbox],input[type=range]{user-select:none}

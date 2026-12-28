@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
-description = "KASE 0.5.1 — motore zero-lag, RAM ottimizzata, Tab Discarding, Job Object e 0% GPU in background (Rust + WebView2)"
+description = "KASE 0.5.2 — fix resize WM_NCHITTEST, fullscreen nero, pannelli con preview live, siti chiari, logo K e importatore dinamico (Rust + WebView2)"
 
 [dependencies]
 http = "1"

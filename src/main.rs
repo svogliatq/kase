@@ -1,19 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! KASE 0.5.1 — Host nativo in Rust (winit + wry / WebView2)
+//! KASE 0.5.2 — Host nativo in Rust (winit + wry / WebView2)
 //!
 //! - Icona e risorsa PE integrate (logo KASE #2E)
 //! - Job Object Win32 anti-zombie e clamp multi-monitor sicuro
-//! - Finestra Windows 11 borderless con ombre, angoli e Snap Layouts
+//! - Finestra Windows 11 borderless con resize nativo WM_NCHITTEST, ombre, angoli e Snap Layouts
+//! - Fullscreen video HTML5 pixel-perfect senza bordi bianchi
+//! - Preview JPEG live sotto i pannelli KASE (zero pagina nera)
 //! - Protocollo locale `kase://localhost/` con protezione path traversal canonicalizzata
 //! - IPC tipizzato in JSON (`serde_json`) con EventLoopProxy a latenza zero
 //! - Gestione memoria WebView2 (`MemoryUsageLevel::Low`, `TrySuspend`, Tab Discarding e trim debounced)
 //! - Solo HTTPS sincrono, SmartScreen attivo, permessi camera/microfono/geo nativi
-//! - Download nativi con scope incognito, blocco JS reale, fullscreen video HTML5
+//! - Download nativi con scope incognito, blocco JS reale, sfondo tab chiaro standard
 //! - Mute nativo `IsMuted`, cronologia `CanGoBack`/`CanGoForward`, SPA `SourceChanged`
 //! - Nota protetta cifrata via Windows DPAPI, acceleratori tastiera globali
 
 mod config;
+mod context_menu;
 mod importer;
 mod updater;
 mod win_util;
@@ -34,7 +37,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment, ICoreWebView2NavigationCompletedEventArgs2,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
     ICoreWebView2PermissionRequestedEventHandler, ICoreWebView2Profile4, ICoreWebView2Profile7,
-    ICoreWebView2_13, ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    ICoreWebView2_13, ICoreWebView2_3, ICoreWebView2_8,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
     COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
     COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
@@ -43,7 +47,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
-    BrowserExtensionRemoveCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+    BrowserExtensionRemoveCompletedHandler, CapturePreviewCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler,
     FocusChangedEventHandler, NavigationCompletedEventHandler, PermissionRequestedEventHandler,
     ProcessFailedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
     ProfileGetBrowserExtensionsCompletedHandler, SetPermissionStateCompletedHandler,
@@ -57,7 +62,9 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::window::{Fullscreen, Icon, Window, WindowId};
+use winit::window::{Icon, Window, WindowId};
+#[cfg(not(target_os = "windows"))]
+use winit::window::Fullscreen;
 use wry::{
     MemoryUsageLevel, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
@@ -150,7 +157,7 @@ struct KaseApp {
     window: Option<Window>,
     chrome: Option<WebView>,
     chrome_visible: bool,
-    last_chrome_size: PhysicalSize<u32>,
+    last_chrome_rect: (i32, i32, u32, u32),
     overlay_window: Option<Window>,
     overlay_webview: Option<WebView>,
     overlay_mode: u8, // 0 = nascosto, 1 = toast, 2 = permessi, 3 = suggerimenti URL
@@ -168,11 +175,15 @@ struct KaseApp {
     tabs: HashMap<u64, TabView>,
     active_tab: u64,
     panel_visible: bool,
+    panel_preview_seq: u64,
+    panel_pending_seq: Option<u64>,
+    tab_preview_mem: Arc<Mutex<Option<Vec<u8>>>>,
     hintbox_open: bool,
     occluded: bool,
     last_sent_occluded: bool,
     last_sent_focused: bool,
     fullscreen_tab: Option<u64>,
+    #[cfg(not(target_os = "windows"))]
     was_maximized_before_fs: bool,
     only_https: Arc<AtomicBool>,
     protection_level: Arc<AtomicU8>,
@@ -265,7 +276,7 @@ impl KaseApp {
             window: None,
             chrome: None,
             chrome_visible: true,
-            last_chrome_size: PhysicalSize::new(0, 0),
+            last_chrome_rect: (0, 0, 0, 0),
             overlay_window: None,
             overlay_webview: None,
             overlay_mode: 0,
@@ -283,11 +294,15 @@ impl KaseApp {
             tabs: HashMap::new(),
             active_tab: 0,
             panel_visible: false,
+            panel_preview_seq: 0,
+            panel_pending_seq: None,
+            tab_preview_mem: Arc::new(Mutex::new(None)),
             hintbox_open: false,
             occluded: false,
             last_sent_occluded: false,
             last_sent_focused: true,
             fullscreen_tab: None,
+            #[cfg(not(target_os = "windows"))]
             was_maximized_before_fs: false,
             only_https: Arc::new(AtomicBool::new(true)),
             protection_level: Arc::new(AtomicU8::new(1)),
@@ -671,21 +686,39 @@ impl KaseApp {
         }
     }
 
+    fn resize_insets(&self) -> (i32, i32) {
+        let Some(window) = &self.window else {
+            return (0, 0);
+        };
+        if self.fullscreen_tab.is_some() || window.is_maximized() {
+            return (0, 0);
+        }
+        let s = window.scale_factor();
+        let side = (3.0 * s).round().max(3.0) as i32;
+        let top = (4.0 * s).round().max(4.0) as i32;
+        (side, top)
+    }
+
     fn tab_bounds(&self) -> Rect {
         let Some(window) = &self.window else {
             return Rect::default();
         };
         let scale = window.scale_factor();
         let size = window.inner_size();
-        let top = if self.fullscreen_tab.is_some() {
-            0
-        } else {
-            (TOOLBAR_HEIGHT * scale).round() as i32
-        };
-        let height = (size.height as i32 - top).max(0) as u32;
+        if self.fullscreen_tab.is_some() {
+            let (fw, fh) = win_util::get_fullscreen_size().unwrap_or((size.width, size.height));
+            return Rect {
+                position: PhysicalPosition::new(0, 0).into(),
+                size: PhysicalSize::new(fw, fh).into(),
+            };
+        }
+        let (side, top_in) = self.resize_insets();
+        let top = top_in + (TOOLBAR_HEIGHT * scale).round() as i32;
+        let width = size.width.saturating_sub((side * 2) as u32);
+        let height = (size.height as i32 - top - side).max(0) as u32;
         Rect {
-            position: PhysicalPosition::new(0, top).into(),
-            size: PhysicalSize::new(size.width, height).into(),
+            position: PhysicalPosition::new(side, top).into(),
+            size: PhysicalSize::new(width, height).into(),
         }
     }
 
@@ -752,17 +785,23 @@ impl KaseApp {
             }
         }
         if let Some(chrome) = &self.chrome {
-            let want_chrome = !hidden_win;
+            let want_chrome = !hidden_win && self.fullscreen_tab.is_none();
             if want_chrome != self.chrome_visible {
                 let _ = chrome.set_visible(want_chrome);
                 self.chrome_visible = want_chrome;
             }
-            if want_chrome && size != self.last_chrome_size {
-                let _ = chrome.set_bounds(Rect {
-                    position: PhysicalPosition::new(0, 0).into(),
-                    size: size.into(),
-                });
-                self.last_chrome_size = size;
+            if want_chrome {
+                let (side, top_in) = self.resize_insets();
+                let cw = size.width.saturating_sub((side * 2) as u32);
+                let ch = (size.height as i32 - top_in - side).max(0) as u32;
+                let rect = (side, top_in, cw, ch);
+                if rect != self.last_chrome_rect {
+                    let _ = chrome.set_bounds(Rect {
+                        position: PhysicalPosition::new(side, top_in).into(),
+                        size: PhysicalSize::new(cw, ch).into(),
+                    });
+                    self.last_chrome_rect = rect;
+                }
             }
         }
         let bounds = self.tab_bounds();
@@ -776,7 +815,7 @@ impl KaseApp {
                 if show_active {
                     Self::resume_tab_if_needed(tab);
                 }
-                if !hidden_win && (mark_inactive_dirty || tab.dirty_bounds) {
+                if !hidden_win && (mark_inactive_dirty || tab.dirty_bounds || self.fullscreen_tab.is_some()) {
                     let _ = tab.webview.set_bounds(bounds);
                     tab.dirty_bounds = false;
                 }
@@ -969,6 +1008,9 @@ impl KaseApp {
         if low == "about:blank" {
             return true;
         }
+        if !low.starts_with("https://") {
+            return false;
+        }
         low.starts_with("https://accounts.google.com/")
             || low.starts_with("https://accounts.youtube.com/")
             || low.starts_with("https://login.live.com/")
@@ -976,6 +1018,16 @@ impl KaseApp {
             || low.starts_with("https://appleid.apple.com/")
             || low.starts_with("https://github.com/login")
             || low.starts_with("https://discord.com/oauth2")
+            || low.starts_with("https://id.twitch.tv/")
+            || low.starts_with("https://login.yahoo.com/")
+            || low.starts_with("https://accounts.spotify.com/")
+            || low.starts_with("https://www.facebook.com/login")
+            || low.starts_with("https://www.facebook.com/v")
+            || low.starts_with("https://facebook.com/v")
+            || low.starts_with("https://steamcommunity.com/openid")
+            || low.contains(".auth0.com/")
+            || low.contains("/oauth")
+            || low.contains("/authorize?")
     }
 
     fn is_http_scheme(url: &str) -> bool {
@@ -1103,9 +1155,10 @@ impl KaseApp {
 
         builder = builder
             .with_bounds(bounds)
-            .with_background_color((2, 2, 4, 255))
+            .with_background_color((255, 255, 255, 255))
             .with_additional_browser_args(browser_args)
             .with_browser_extensions_enabled(enable_ext)
+            .with_devtools(true)
             .with_hotkeys_zoom(true)
             .with_url(&url)
             .with_incognito(private || compat_tcp)
@@ -1407,9 +1460,16 @@ impl KaseApp {
                 );
             }
             if let Some(w) = &self.window {
-                w.set_fullscreen(None);
-                if self.was_maximized_before_fs {
-                    w.set_maximized(true);
+                #[cfg(target_os = "windows")]
+                if let Some(raw) = get_window_hwnd(w) {
+                    let _ = win_util::set_fullscreen_frame(raw as *mut core::ffi::c_void, false);
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    w.set_fullscreen(None);
+                    if self.was_maximized_before_fs {
+                        w.set_maximized(true);
+                    }
                 }
             }
             self.update_layout(true);
@@ -1682,12 +1742,89 @@ impl KaseApp {
                 } else if self.overlay_mode == 3 {
                     self.hide_overlay();
                 }
+                if self.panel_visible {
+                    return;
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    if self.active_tab != 0 {
+                        if let Some(tab) = self.tabs.get_mut(&self.active_tab) {
+                            if tab.visible {
+                                if let Some(stream) = win_util::create_hglobal_istream() {
+                                    self.panel_preview_seq = self.panel_preview_seq.wrapping_add(1).max(1);
+                                    let seq = self.panel_preview_seq;
+                                    self.panel_pending_seq = Some(seq);
+                                    let stream_read = stream.clone();
+                                    let preview_mem = self.tab_preview_mem.clone();
+                                    let proxy_done = self.proxy.clone();
+                                    let handler = CapturePreviewCompletedHandler::create(Box::new(
+                                        move |res| {
+                                            let bytes = if res.is_ok() {
+                                                win_util::read_hglobal_istream(&stream_read)
+                                            } else {
+                                                None
+                                            };
+                                            let has_bytes = bytes.is_some();
+                                            if let Ok(mut g) = preview_mem.lock() {
+                                                *g = bytes;
+                                            }
+                                            let _ = proxy_done.send_event(IpcEvent::Internal(json!({
+                                                "op": "__tab_preview_ready",
+                                                "seq": seq,
+                                                "ok": has_bytes
+                                            })));
+                                            Ok(())
+                                        },
+                                    ));
+                                    let started = unsafe {
+                                        tab.webview
+                                            .webview()
+                                            .CapturePreview(
+                                                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                                                &stream,
+                                                &handler,
+                                            )
+                                            .is_ok()
+                                    };
+                                    if started {
+                                        let proxy_t = self.proxy.clone();
+                                        std::thread::spawn(move || {
+                                            std::thread::sleep(Duration::from_millis(180));
+                                            let _ = proxy_t.send_event(IpcEvent::Internal(json!({
+                                                "op": "__panel_preview_timeout",
+                                                "seq": seq
+                                            })));
+                                        });
+                                        return;
+                                    }
+                                    self.panel_pending_seq = None;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.panel_pending_seq = None;
                 self.panel_visible = true;
                 self.update_layout(false);
             }
+            "panel-reveal" => {
+                let seq = v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+                if self.panel_pending_seq == Some(seq) || (seq == 0 && self.panel_pending_seq.is_some()) {
+                    self.panel_pending_seq = None;
+                    self.panel_visible = true;
+                    self.update_layout(false);
+                    if let Some(c) = &self.chrome {
+                        let _ = c.focus();
+                    }
+                }
+            }
             "panel-close" => {
                 let want_focus = v.get("focus").and_then(|x| x.as_bool()).unwrap_or(true);
+                self.panel_pending_seq = None;
                 self.panel_visible = false;
+                if let Ok(mut g) = self.tab_preview_mem.lock() {
+                    *g = None;
+                }
                 self.update_layout(false);
                 if want_focus {
                     self.focus_active_surface();
@@ -2313,6 +2450,33 @@ impl KaseApp {
         let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
 
         match op {
+            "__tab_preview_ready" => {
+                let seq = v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+                let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                if self.panel_pending_seq == Some(seq) {
+                    if ok {
+                        self.send_json(json!({ "op": "tab-preview-ready", "seq": seq }));
+                    } else {
+                        self.panel_pending_seq = None;
+                        self.panel_visible = true;
+                        self.update_layout(false);
+                        if let Some(c) = &self.chrome {
+                            let _ = c.focus();
+                        }
+                    }
+                }
+            }
+            "__panel_preview_timeout" => {
+                let seq = v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+                if self.panel_pending_seq == Some(seq) {
+                    self.panel_pending_seq = None;
+                    self.panel_visible = true;
+                    self.update_layout(false);
+                    if let Some(c) = &self.chrome {
+                        let _ = c.focus();
+                    }
+                }
+            }
             "__import_browsers" => {
                 self.send_json(json!({
                     "op": "import-browsers",
@@ -2687,9 +2851,18 @@ impl KaseApp {
                         self.hide_overlay();
                     }
                     if let Some(w) = &self.window {
-                        self.was_maximized_before_fs = w.is_maximized();
-                        w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                        #[cfg(target_os = "windows")]
+                        if let Some(raw) = get_window_hwnd(w) {
+                            let _ = win_util::set_fullscreen_frame(raw as *mut core::ffi::c_void, true);
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            self.was_maximized_before_fs = w.is_maximized();
+                            w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                        }
                     }
+                    self.panel_pending_seq = None;
+                    self.panel_visible = false;
                     self.fullscreen_tab = Some(id);
                     self.update_layout(true);
                 } else if !on && self.fullscreen_tab == Some(id) {
@@ -2845,6 +3018,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         let fav_limiter = Arc::new((Mutex::new(0usize), Condvar::new()));
         let fav_mem = self.fav_mem.clone();
         let custom_bg_proto = self.custom_bg_mem.clone();
+        let tab_preview_proto = self.tab_preview_mem.clone();
         let proxy = self.proxy.clone();
         let proxy_key = self.proxy.clone();
         let size = window.inner_size();
@@ -2875,6 +3049,34 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         let chrome = chrome_builder
             .with_asynchronous_custom_protocol("kase".into(), move |_id, req, responder| {
                 let raw_path = req.uri().path();
+                if raw_path == "/tab-preview" {
+                    let data = tab_preview_proto
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.clone());
+                    match data {
+                        Some(bytes) => {
+                            if let Ok(resp) = Response::builder()
+                                .status(200)
+                                .header("Content-Type", "image/jpeg")
+                                .header("Cache-Control", "no-store")
+                                .body(Cow::Owned(bytes))
+                            {
+                                responder.respond(resp);
+                            }
+                        }
+                        None => {
+                            if let Ok(resp) = Response::builder()
+                                .status(404)
+                                .header("Cache-Control", "no-store")
+                                .body(Cow::Owned(Vec::new()))
+                            {
+                                responder.respond(resp);
+                            }
+                        }
+                    }
+                    return;
+                }
                 if raw_path == "/custom-bg" {
                     let data = custom_bg_proto
                         .lock()
@@ -3102,6 +3304,9 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         };
         let _ = chrome.set_memory_usage_level(MemoryUsageLevel::Low);
 
+        // Disattiva menu tasto destro nativo di Edge su chrome (solo Taglia/Copia/Incolla negli input).
+        context_menu::attach_chrome_context_menu(&chrome.webview());
+
         // Acceleratori tastiera anche quando ha il focus l'interfaccia chrome.
         attach_accelerator_handler(
             &chrome.controller(),
@@ -3158,12 +3363,13 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         let (overlay_window, overlay_webview) =
             self.create_overlay_surface(event_loop, &window, &canon_ui_ov, shared_env);
 
-        self.last_chrome_size = size;
+        self.last_chrome_rect = (0, 0, size.width, size.height);
         self.chrome_visible = true;
         self.window = Some(window);
         self.chrome = Some(chrome);
         self.overlay_window = overlay_window;
         self.overlay_webview = overlay_webview;
+        self.update_layout(true);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: IpcEvent) {
@@ -3237,10 +3443,12 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 self.shutdown(event_loop);
             }
             WindowEvent::Resized(sz) => {
-                if let Some(w) = &self.window {
-                    if !w.is_maximized() && sz.width >= 640 && sz.height >= 480 {
-                        let pos = w.outer_position().unwrap_or(PhysicalPosition::new(100, 80));
-                        self.last_normal_rect = Some((pos.x, pos.y, sz.width, sz.height));
+                if self.fullscreen_tab.is_none() {
+                    if let Some(w) = &self.window {
+                        if !w.is_maximized() && sz.width >= 640 && sz.height >= 480 {
+                            let pos = w.outer_position().unwrap_or(PhysicalPosition::new(100, 80));
+                            self.last_normal_rect = Some((pos.x, pos.y, sz.width, sz.height));
+                        }
                     }
                 }
                 self.update_layout(true);
@@ -3250,10 +3458,12 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 self.notify_position_changed();
             }
             WindowEvent::Moved(pos) => {
-                if let Some(w) = &self.window {
-                    let sz = w.inner_size();
-                    if !w.is_maximized() && sz.width >= 640 && sz.height >= 480 {
-                        self.last_normal_rect = Some((pos.x, pos.y, sz.width, sz.height));
+                if self.fullscreen_tab.is_none() {
+                    if let Some(w) = &self.window {
+                        let sz = w.inner_size();
+                        if !w.is_maximized() && sz.width >= 640 && sz.height >= 480 {
+                            self.last_normal_rect = Some((pos.x, pos.y, sz.width, sz.height));
+                        }
                     }
                 }
                 self.notify_position_changed();
@@ -3490,7 +3700,8 @@ fn attach_accelerator_handler(
                 (true, false, false, 0x52)
                 | (true, true, false, 0x52)
                 | (false, false, false, 0x74)
-                | (true, false, false, 0x74) => Some("reload"),  // Ctrl+R / Ctrl+Shift+R / F5 / Ctrl+F5
+                | (false, true, false, 0x74)
+                | (true, false, false, 0x74) => Some("reload"),  // Ctrl+R / Ctrl+Shift+R / F5 / Shift+F5 / Ctrl+F5
                 (true, false, false, 0x44) => Some("favorite"),  // Ctrl+D
                 (true, false, false, 0x48) => Some("history"),   // Ctrl+H
                 (true, false, false, 0x4A) => Some("downloads"), // Ctrl+J
@@ -3552,6 +3763,7 @@ fn attach_webview2_handlers(
     let wv = webview.webview();
     let ctrl = webview.controller();
     attach_accelerator_handler(&ctrl, proxy.clone(), false, overlay_mode_atomic);
+    context_menu::attach_tab_context_menu(&wv);
 
     let mut token = 0i64;
 
@@ -4369,6 +4581,7 @@ fn apply_native_win11_frame(window: &Window) {
                     &corner as *const _ as *const _,
                     std::mem::size_of::<i32>() as u32,
                 );
+                win_util::install_borderless_subclass(hwnd);
             }
         }
     }

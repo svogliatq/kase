@@ -30,6 +30,7 @@ pub struct DetectedBrowser {
     pub id: String,
     pub name: String,
     pub kind: &'static str, // "chromium" | "firefox"
+    pub profile: String,
     pub dir: PathBuf,
     pub has_bookmarks: bool,
     pub has_history: bool,
@@ -57,13 +58,367 @@ fn env_dir(key: &str) -> Option<PathBuf> {
     std::env::var_os(key).map(PathBuf::from)
 }
 
+fn slugify(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "browser".to_string()
+    } else {
+        out
+    }
+}
+
+fn unique_id(base: &str, used_ids: &mut HashSet<String>) -> String {
+    if used_ids.insert(base.to_string()) {
+        return base.to_string();
+    }
+    let mut n: u32 = 2;
+    loop {
+        let candidate = format!("{base}_{n}");
+        if used_ids.insert(candidate.clone()) {
+            return candidate;
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+fn canon_key(dir: &Path) -> PathBuf {
+    fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+fn profile_sort_key(name: &str) -> (u8, u64, String) {
+    if name == "Default" {
+        return (0, 0, name.to_string());
+    }
+    if let Some(rest) = name.strip_prefix("Profile ") {
+        if let Ok(n) = rest.trim().parse::<u64>() {
+            return (1, n, name.to_string());
+        }
+    }
+    (2, u64::MAX, name.to_ascii_lowercase())
+}
+
+fn push_chromium_profile(
+    dir: PathBuf,
+    prof_name: String,
+    base_id: &str,
+    base_name: &str,
+    single_profile: bool,
+    require_bm_or_hist: bool,
+    seen_dirs: &mut HashSet<PathBuf>,
+    used_ids: &mut HashSet<String>,
+    out: &mut Vec<DetectedBrowser>,
+) {
+    if !dir.is_dir() {
+        return;
+    }
+    let has_bookmarks = dir.join("Bookmarks").is_file();
+    let has_history = dir.join("History").is_file();
+    if require_bm_or_hist && !(has_bookmarks || has_history) {
+        return;
+    }
+    let has_tabs = !list_session_files(&dir).is_empty();
+    let extensions = list_browser_extensions(&dir);
+    if !(has_bookmarks || has_history || has_tabs || !extensions.is_empty()) {
+        return;
+    }
+    let key = canon_key(&dir);
+    if !seen_dirs.insert(key) {
+        return;
+    }
+    let (raw_id, name) = if single_profile || prof_name == "Default" {
+        (base_id.to_string(), base_name.to_string())
+    } else {
+        let suffix = slugify(&prof_name);
+        (
+            format!("{base_id}_{suffix}"),
+            format!("{base_name} ({prof_name})"),
+        )
+    };
+    let id = unique_id(&raw_id, used_ids);
+    out.push(DetectedBrowser {
+        id,
+        name,
+        kind: "chromium",
+        profile: prof_name,
+        dir,
+        has_bookmarks,
+        has_history,
+        has_tabs,
+        extensions,
+    });
+}
+
+fn collect_chromium_profiles(
+    root: &Path,
+    base_id: &str,
+    base_name: &str,
+    require_bm_or_hist: bool,
+    seen_dirs: &mut HashSet<PathBuf>,
+    used_ids: &mut HashSet<String>,
+    out: &mut Vec<DetectedBrowser>,
+) {
+    if !root.is_dir() {
+        return;
+    }
+    let mut prof_dirs: Vec<(String, PathBuf)> = Vec::new();
+    let def_dir = root.join("Default");
+    if def_dir.is_dir() {
+        prof_dirs.push(("Default".to_string(), def_dir));
+    }
+    if let Ok(entries) = fs::read_dir(root) {
+        let mut extras: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let p = e.path();
+                if name.starts_with("Profile ") && p.is_dir() {
+                    Some((name, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        extras.sort_by(|a, b| profile_sort_key(&a.0).cmp(&profile_sort_key(&b.0)));
+        prof_dirs.extend(extras);
+    }
+
+    for (prof_name, dir) in prof_dirs {
+        push_chromium_profile(
+            dir,
+            prof_name,
+            base_id,
+            base_name,
+            false,
+            require_bm_or_hist,
+            seen_dirs,
+            used_ids,
+            out,
+        );
+    }
+}
+
+fn should_skip_top_dir(name_low: &str) -> bool {
+    if name_low.starts_with("kase") {
+        return true;
+    }
+    matches!(
+        name_low,
+        "temp"
+            | "tmp"
+            | "packages"
+            | "application data"
+            | "history"
+            | "temporary internet files"
+            | "cache"
+            | "caches"
+            | "crashdumps"
+            | "crashpad"
+            | "d3dscache"
+            | "iconcache"
+            | "diagnostics"
+            | "elevateddiagnostics"
+            | "connecteddevicesplatform"
+            | "virtualstore"
+            | "comms"
+            | "publishers"
+            | "peerdistrepub"
+            | "assembly"
+            | "fontconfig"
+            | "pip"
+            | "npm"
+            | "npm-cache"
+            | "cargo"
+            | "rustup"
+            | "go-build"
+            | "nuget"
+            | "yarn"
+            | "pnpm"
+            | "discord"
+            | "slack"
+            | "spotify"
+            | "steam"
+            | "epicgameslauncher"
+            | "nvidia"
+            | "nvidia corporation"
+            | "amd"
+            | "intel"
+            | "adobe"
+            | "jetbrains"
+            | "programs"
+            | "squirreltemp"
+            | "squirrel"
+            | "updater"
+            | "mozilla"
+            | "onedrive"
+            | "toastnotificationmanagercompat"
+    )
+}
+
+fn should_skip_nested_dir(parent_low: &str, name_low: &str) -> bool {
+    if matches!(
+        name_low,
+        "temp"
+            | "tmp"
+            | "cache"
+            | "caches"
+            | "crashdumps"
+            | "crashpad"
+            | "gpucache"
+            | "code cache"
+            | "dawncache"
+            | "shadercache"
+            | "blob_storage"
+            | "indexeddb"
+            | "service worker"
+            | "extensions"
+            | "local storage"
+            | "session storage"
+            | "application data"
+    ) {
+        return true;
+    }
+    if parent_low == "microsoft" {
+        return matches!(
+            name_low,
+            "windows"
+                | "windowsapps"
+                | "credentials"
+                | "crypto"
+                | "vault"
+                | "protect"
+                | "systemcertificates"
+                | "clr_optimization"
+                | "internet explorer"
+                | "edgeupdate"
+                | "onedrive"
+                | "teams"
+                | "vscode"
+                | "visual studio"
+                | "visualstudio"
+                | "installer"
+                | "tokenbroker"
+                | "inputpersonalization"
+                | "gamebar"
+                | "xbox"
+                | "office"
+                | "olk"
+                | "outlook"
+                | "copilot"
+                | "media player"
+                | "paint"
+                | "notepad"
+                | "terminal"
+                | "powershell"
+                | "clr"
+                | "dotnet"
+                | "webview"
+                | "bing"
+                | "clipchamp"
+                | "photos"
+                | "store"
+                | "yourphone"
+                | "phonelink"
+                | "feedback"
+                | "speech"
+                | "diagnostics"
+                | "penworkspace"
+                | "ink"
+                | "fonts"
+        );
+    }
+    false
+}
+
+fn sorted_child_dirs(root: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        dirs.push((name, entry.path()));
+    }
+    dirs.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    dirs
+}
+
+fn scan_dynamic_chromium_roots(
+    base: &Path,
+    seen_dirs: &mut HashSet<PathBuf>,
+    used_ids: &mut HashSet<String>,
+    out: &mut Vec<DetectedBrowser>,
+) {
+    if !base.is_dir() {
+        return;
+    }
+    for (n1, d1) in sorted_child_dirs(base) {
+        let n1_low = n1.to_ascii_lowercase();
+        if should_skip_top_dir(&n1_low) {
+            continue;
+        }
+        if n1_low == "user data" {
+            collect_chromium_profiles(&d1, "chromium_extra", "Chromium", true, seen_dirs, used_ids, out);
+            continue;
+        }
+        let ud1 = d1.join("User Data");
+        if ud1.is_dir() {
+            let base_id = slugify(&n1);
+            collect_chromium_profiles(&ud1, &base_id, &n1, true, seen_dirs, used_ids, out);
+        } else if d1.join("Bookmarks").is_file() || d1.join("History").is_file() {
+            let base_id = slugify(&n1);
+            push_chromium_profile(d1.clone(), n1.clone(), &base_id, &n1, true, true, seen_dirs, used_ids, out);
+        }
+
+        for (n2, d2) in sorted_child_dirs(&d1) {
+            let n2_low = n2.to_ascii_lowercase();
+            if n2_low == "user data" || should_skip_nested_dir(&n1_low, &n2_low) {
+                continue;
+            }
+            let ud2 = d2.join("User Data");
+            if ud2.is_dir() {
+                let base_id = slugify(&n2);
+                collect_chromium_profiles(&ud2, &base_id, &n2, true, seen_dirs, used_ids, out);
+            } else if d2.join("Bookmarks").is_file() || d2.join("History").is_file() {
+                if n2 == "Default" || n2.starts_with("Profile ") {
+                    let base_id = slugify(&n1);
+                    push_chromium_profile(d2, n2, &base_id, &n1, false, true, seen_dirs, used_ids, out);
+                } else {
+                    let base_id = slugify(&n2);
+                    push_chromium_profile(d2, n2.clone(), &base_id, &n2, true, true, seen_dirs, used_ids, out);
+                }
+            }
+        }
+    }
+}
+
 pub fn detect_browsers() -> Vec<DetectedBrowser> {
     let mut out = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut used_ids: HashSet<String> = HashSet::new();
     let local = env_dir("LOCALAPPDATA");
     let roaming = env_dir("APPDATA");
 
     // Browser Chromium con supporto multi-profilo (Default, Profile 1, Profile 2...)
-    let multi_profile_roots: [(&str, &str, Option<PathBuf>); 4] = [
+    let multi_profile_roots: [(&str, &str, Option<PathBuf>); 11] = [
         (
             "brave",
             "Brave",
@@ -86,61 +441,52 @@ pub fn detect_browsers() -> Vec<DetectedBrowser> {
             "Vivaldi",
             local.as_ref().map(|p| p.join(r"Vivaldi\User Data")),
         ),
+        (
+            "arc",
+            "Arc",
+            local.as_ref().map(|p| {
+                p.join(r"Packages\TheBrowserCompany.Arc_ttt1ap7aakyb4\LocalCache\Local\Arc\User Data")
+            }),
+        ),
+        (
+            "arc",
+            "Arc",
+            local.as_ref().map(|p| p.join(r"Arc\User Data")),
+        ),
+        (
+            "chromium",
+            "Chromium",
+            local.as_ref().map(|p| p.join(r"Chromium\User Data")),
+        ),
+        (
+            "yandex",
+            "Yandex",
+            local
+                .as_ref()
+                .map(|p| p.join(r"Yandex\YandexBrowser\User Data")),
+        ),
+        (
+            "thorium",
+            "Thorium",
+            local.as_ref().map(|p| p.join(r"Thorium\User Data")),
+        ),
+        (
+            "comet",
+            "Comet",
+            local
+                .as_ref()
+                .map(|p| p.join(r"Perplexity\Comet\User Data")),
+        ),
+        (
+            "comet",
+            "Comet",
+            local.as_ref().map(|p| p.join(r"Comet\User Data")),
+        ),
     ];
 
     for (base_id, base_name, maybe_root) in multi_profile_roots {
         let Some(root) = maybe_root else { continue };
-        if !root.is_dir() {
-            continue;
-        }
-        let mut prof_dirs = Vec::new();
-        if root.join("Default").is_dir() {
-            prof_dirs.push(("Default".to_string(), root.join("Default")));
-        }
-        if let Ok(entries) = fs::read_dir(&root) {
-            let mut extras: Vec<(String, PathBuf)> = entries
-                .flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    if name.starts_with("Profile ") && e.path().is_dir() {
-                        Some((name, e.path()))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            extras.sort_by(|a, b| a.0.cmp(&b.0));
-            prof_dirs.extend(extras);
-        }
-
-        for (prof_name, dir) in prof_dirs {
-            let has_bookmarks = dir.join("Bookmarks").is_file();
-            let has_history = dir.join("History").is_file();
-            let has_tabs = !list_session_files(&dir).is_empty();
-            let extensions = list_browser_extensions(&dir);
-            if !(has_bookmarks || has_history || has_tabs || !extensions.is_empty()) {
-                continue;
-            }
-            let (id, name) = if prof_name == "Default" {
-                (base_id.to_string(), base_name.to_string())
-            } else {
-                let suffix = prof_name.replace(' ', "_").to_ascii_lowercase();
-                (
-                    format!("{base_id}_{suffix}"),
-                    format!("{base_name} ({prof_name})"),
-                )
-            };
-            out.push(DetectedBrowser {
-                id,
-                name,
-                kind: "chromium",
-                dir,
-                has_bookmarks,
-                has_history,
-                has_tabs,
-                extensions,
-            });
-        }
+        collect_chromium_profiles(&root, base_id, base_name, false, &mut seen_dirs, &mut used_ids, &mut out);
     }
 
     // Opera e Opera GX (profilo singolo nella root)
@@ -162,50 +508,75 @@ pub fn detect_browsers() -> Vec<DetectedBrowser> {
     ];
     for (id, name, maybe_dir) in opera_specs {
         let Some(dir) = maybe_dir else { continue };
-        if !dir.is_dir() {
-            continue;
-        }
-        let has_bookmarks = dir.join("Bookmarks").is_file();
-        let has_history = dir.join("History").is_file();
-        let has_tabs = !list_session_files(&dir).is_empty();
-        let extensions = list_browser_extensions(&dir);
-        if has_bookmarks || has_history || has_tabs || !extensions.is_empty() {
-            out.push(DetectedBrowser {
-                id: id.to_string(),
-                name: name.to_string(),
-                kind: "chromium",
-                dir,
-                has_bookmarks,
-                has_history,
-                has_tabs,
-                extensions,
-            });
-        }
+        let prof_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Default".to_string());
+        push_chromium_profile(
+            dir,
+            prof_name,
+            id,
+            name,
+            true,
+            false,
+            &mut seen_dirs,
+            &mut used_ids,
+            &mut out,
+        );
     }
 
-    // Mozilla Firefox (profilo con places.sqlite più recente)
+    // Scansione dinamica automatica di %LOCALAPPDATA% e %APPDATA% (profondità 1–2)
+    if let Some(ref loc) = local {
+        scan_dynamic_chromium_roots(loc, &mut seen_dirs, &mut used_ids, &mut out);
+    }
+    if let Some(ref roam) = roaming {
+        scan_dynamic_chromium_roots(roam, &mut seen_dirs, &mut used_ids, &mut out);
+    }
+
+    // Mozilla Firefox (tutti i profili con places.sqlite, ordinati per data modifica decrescente)
     if let Some(roam) = roaming {
         let ff_profiles = roam.join(r"Mozilla\Firefox\Profiles");
         if let Ok(entries) = fs::read_dir(&ff_profiles) {
-            let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+            let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
             for entry in entries.flatten() {
                 let p = entry.path();
-                let places = p.join("places.sqlite");
-                if places.is_file() {
-                    if let Ok(meta) = fs::metadata(&places) {
-                        if let Ok(mtime) = meta.modified() {
-                            if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
-                                best = Some((mtime, p));
-                            }
-                        }
-                    }
+                if !p.is_dir() {
+                    continue;
                 }
+                let places = p.join("places.sqlite");
+                if !places.is_file() {
+                    continue;
+                }
+                let mtime = fs::metadata(&places)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                let prof_name = entry.file_name().to_string_lossy().to_string();
+                found.push((mtime, prof_name, p));
             }
-            if let Some((_, dir)) = best {
+            found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+            let mut first = true;
+            for (_, prof_name, dir) in found {
+                let key = canon_key(&dir);
+                if !seen_dirs.insert(key) {
+                    continue;
+                }
+                let (raw_id, name) = if first {
+                    first = false;
+                    ("firefox".to_string(), "Mozilla Firefox".to_string())
+                } else {
+                    let slug = slugify(&prof_name);
+                    (
+                        format!("firefox_{slug}"),
+                        format!("Mozilla Firefox ({prof_name})"),
+                    )
+                };
+                let id = unique_id(&raw_id, &mut used_ids);
                 out.push(DetectedBrowser {
-                    id: "firefox".to_string(),
-                    name: "Mozilla Firefox".to_string(),
+                    id,
+                    name,
                     kind: "firefox",
+                    profile: prof_name,
                     dir,
                     has_bookmarks: true,
                     has_history: true,
@@ -225,6 +596,8 @@ pub fn browsers_to_json(list: &[DetectedBrowser]) -> Vec<Value> {
             json!({
                 "id": b.id,
                 "name": b.name,
+                "family": b.kind,
+                "profile": b.profile,
                 "bookmarks": b.has_bookmarks,
                 "history": b.has_history,
                 "tabs": b.has_tabs,
@@ -574,8 +947,20 @@ fn is_web_url(url: &str) -> bool {
 }
 
 fn read_chromium_bookmarks(dir: &Path) -> Vec<ImportedEntry> {
-    let Ok(raw) = fs::read_to_string(dir.join("Bookmarks")) else {
+    let src = dir.join("Bookmarks");
+    if !src.is_file() {
         return Vec::new();
+    }
+    let raw = match copy_temp_file(&src, "bm", false)
+        .and_then(|tmp| fs::read_to_string(&tmp.path).map_err(|e| e.to_string()))
+    {
+        Ok(txt) => txt,
+        Err(_) => {
+            let Ok(txt) = fs::read_to_string(&src) else {
+                return Vec::new();
+            };
+            txt
+        }
     };
     let Ok(root) = serde_json::from_str::<Value>(&raw) else {
         return Vec::new();
@@ -657,9 +1042,14 @@ fn read_chromium_session_tabs(dir: &Path) -> (Vec<ImportedEntry>, bool) {
     let files = list_session_files(dir);
     let mut skipped_locked = false;
     for path in files {
-        let Ok(raw) = fs::read(&path) else {
-            skipped_locked = true;
-            continue;
+        let raw = match copy_temp_file(&path, "ses", false)
+            .and_then(|tmp| fs::read(&tmp.path).map_err(|e| e.to_string()))
+        {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                skipped_locked = true;
+                continue;
+            }
         };
         let parsed = parse_snss_open_tabs(&raw);
         if !parsed.is_empty() {
@@ -975,41 +1365,70 @@ mod win_sqlite {
     }
 }
 
-struct TempDbGuard(PathBuf);
+#[cfg(target_os = "windows")]
+fn safe_copy_open_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ (0x1) | FILE_SHARE_WRITE (0x2) | FILE_SHARE_DELETE (0x4)
+    let mut reader = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x7)
+        .open(src)?;
+    let mut writer = fs::File::create(dst)?;
+    std::io::copy(&mut reader, &mut writer)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn safe_copy_open_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::copy(src, dst)?;
+    Ok(())
+}
+
+struct TempDbGuard {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
 impl Drop for TempDbGuard {
     fn drop(&mut self) {
-        cleanup_temp_db(&self.0);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
-fn copy_temp_db(src: &Path, tag: &str) -> Result<TempDbGuard, String> {
+fn copy_temp_file(src: &Path, tag: &str, copy_sqlite_siblings: bool) -> Result<TempDbGuard, String> {
     let seq = TEMP_DB_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!(
-        "kase_imp_{}_{tag}_{seq}.sqlite",
+    let dir = std::env::temp_dir().join(format!(
+        "kase_imp_{}_{tag}_{seq}",
         std::process::id()
     ));
-    cleanup_temp_db(&tmp);
-    fs::copy(src, &tmp).map_err(|e| e.to_string())?;
-    for ext in ["-wal", "-shm"] {
-        let mut s = src.as_os_str().to_os_string();
-        s.push(ext);
-        let p = PathBuf::from(s);
-        if p.is_file() {
-            let mut d = tmp.as_os_str().to_os_string();
-            d.push(ext);
-            let _ = fs::copy(&p, PathBuf::from(d));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| "Nome file non valido".to_string())?;
+    let dst = dir.join(file_name);
+    if let Err(e) = safe_copy_open_file(src, &dst) {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(e.to_string());
+    }
+    if copy_sqlite_siblings {
+        for ext in ["-wal", "-shm", "-journal"] {
+            let mut s = src.as_os_str().to_os_string();
+            s.push(ext);
+            let sib_src = PathBuf::from(s);
+            if sib_src.is_file() {
+                let mut d = dst.as_os_str().to_os_string();
+                d.push(ext);
+                let _ = safe_copy_open_file(&sib_src, Path::new(&d));
+            }
         }
     }
-    Ok(TempDbGuard(tmp))
+    Ok(TempDbGuard { dir, path: dst })
 }
 
-fn cleanup_temp_db(tmp: &Path) {
-    let _ = fs::remove_file(tmp);
-    for ext in ["-wal", "-shm"] {
-        let mut d = tmp.as_os_str().to_os_string();
-        d.push(ext);
-        let _ = fs::remove_file(PathBuf::from(d));
-    }
+#[cfg(target_os = "windows")]
+fn copy_temp_db(src: &Path, tag: &str) -> Result<TempDbGuard, String> {
+    copy_temp_file(src, tag, true)
 }
 
 #[cfg(target_os = "windows")]
@@ -1021,7 +1440,7 @@ fn read_chromium_history(dir: &Path) -> Result<Vec<ImportedEntry>, String> {
     let tmp = copy_temp_db(&hist, "chr")?;
     let lib = win_sqlite::SqliteLib::load()?;
     let rows = lib.query_rows(
-        &tmp.0,
+        &tmp.path,
         "SELECT url, COALESCE(title, ''), last_visit_time FROM urls \
          WHERE url LIKE 'http%' ORDER BY last_visit_time DESC LIMIT 500",
     )?;
@@ -1067,7 +1486,7 @@ fn read_firefox_places(
     let mut bookmarks = Vec::new();
     if want_bookmarks {
         let rows = lib.query_rows(
-            &tmp.0,
+            &tmp.path,
             "SELECT p.url, COALESCE(b.title, p.title, ''), 0 \
              FROM moz_bookmarks b JOIN moz_places p ON b.fk = p.id \
              WHERE b.type = 1 AND p.url LIKE 'http%' LIMIT 2000",
@@ -1091,7 +1510,7 @@ fn read_firefox_places(
     let mut history = Vec::new();
     if want_history {
         let rows = lib.query_rows(
-            &tmp.0,
+            &tmp.path,
             "SELECT url, COALESCE(title, ''), COALESCE(last_visit_date, 0) \
              FROM moz_places WHERE url LIKE 'http%' AND last_visit_date IS NOT NULL \
              ORDER BY last_visit_date DESC LIMIT 500",

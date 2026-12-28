@@ -118,6 +118,7 @@ function send(...args){
  else if(cmd==='hintbox')payload={cmd,open:args.length>2||+args[1]>0};
  else if(cmd==='panel-box')payload={cmd,x:+args[1],y:+args[2],r:+args[3],b:+args[4]};
  else if(cmd==='panel-close')payload={cmd,focus:args.length<2||!!args[1]};
+ else if(cmd==='panel-reveal')payload={cmd,seq:+args[1]||0};
  else if(cmd==='focus-tab')payload={cmd};
  else if(cmd.startsWith('protect-'))payload={cmd:'protect',level:+cmd.slice(8)};
  else if(cmd==='import-run')payload={cmd,browser:String(args[1]||''),bookmarks:!!args[2],history:!!args[3],tabs:!!args[4],extensions:Array.isArray(args[5])?args[5]:[]};
@@ -178,6 +179,8 @@ else{
 let tone=read('tone','moon'),zoom=read('zoom','normal'),power=read('wind','1');
 let logOn=read('logOn',true),visits=volatileHistory?[]:read('visits',[]),closed=[],clearing=false;
 let tabs=[],id=0,current,timer;
+const HOME_TAB={id:0,homeTab:true,url:'',title:'KASE',privateTab:false,updates:false,compat:false,pinned:true,muted:false,zoom:100,back:false,next:false,loading:false,draft:''};
+const isHome=t=>t===HOME_TAB;
 let startSession=read('lastSession',null);
 let cleanupFailure=false;
 if(volatileHistory){
@@ -233,11 +236,12 @@ function closeEffect(t){
  animation.onfinish=animation.oncancel=()=>ghost.remove()
 }
 function closeTab(t){
- if(!tabs.includes(t))return;
+ if(isHome(t)||!tabs.includes(t))return;
  const i=tabs.indexOf(t);if(i<0)return;
  if(undo&&safeURL(t.url)&&!temporary(t))closed=[{url:t.url,title:t.title},...closed].slice(0,12);
+ else if(!t.url&&t.returnUrl&&undo&&safeURL(t.returnUrl)&&!temporary(t))closed=[{url:t.returnUrl,title:t.returnTitle||hostname(t.returnUrl)},...closed].slice(0,12);
  closeEffect(t);send('close',t.id);tabs.splice(i,1);
- if(!tabs.length){const prevSaved=lastSaved;add();clearTimeout(snapTimer);snapTimer=0;if(!volatileHistory&&restoreOn&&prevSaved){lastSaved=prevSaved;try{localStorage.setItem('lastSession',prevSaved)}catch{}}return}
+ if(!tabs.length){const prevSaved=lastSaved;goHome(false);clearTimeout(snapTimer);snapTimer=0;if(!volatileHistory&&restoreOn&&prevSaved){lastSaved=prevSaved;try{localStorage.setItem('lastSession',prevSaved)}catch{}}return}
  if(current===t){current=tabs[Math.min(i,tabs.length-1)];showTab()}else renderTabs()
 }
 function showTab(){
@@ -252,11 +256,20 @@ function showTab(){
  }
  send('activate',current.url?current.id:0);render(true);if(current.issue)connectionDialog(current);
 }
-function home(){
- if(current.url){if(undo&&safeURL(current.url)&&!temporary(current))closed=[{url:current.url,title:current.title},...closed].slice(0,12);send('close',current.id)}
- Object.assign(current,{media:0,mediaOrigin:'',id:++id,updates:false,lazy:false,restoring:false,url:'',title:current.privateTab?tr('Режим инкогнито'):tr('Новая вкладка'),compat:false,muted:false,zoom:100,issue:null,loading:false,back:false,next:false});
- showTab()
+function focusHomeSearch(){
+ const elSearch=$('search');
+ if(!elSearch||!isHome(current)||modal.open)return;
+ elSearch.focus({preventScroll:true});
+ requestAnimationFrame(()=>{if(isHome(current)&&!modal.open)$('search')?.focus({preventScroll:true})});
+ setTimeout(()=>{if(isHome(current)&&!modal.open&&document.activeElement!==$('search'))$('search')?.focus({preventScroll:true})},35)
 }
+function goHome(focusSearch=false){
+ current=HOME_TAB;
+ showTab();
+ if(focusSearch)focusHomeSearch()
+}
+function home(){goHome(false)}
+function logoHome(){goHome(false)}
 function showUpdates(){
  const found=tabs.find(t=>t.updates&&t.privateTab===current.privateTab);
  if(found){current=found;showTab()}
@@ -275,8 +288,14 @@ function navigate(value){
  if(!url){hideFloat();if(value.trim())openPanel(tr('Проверь адрес'),el('p',tr('Введи адрес сайта по HTTP или HTTPS либо поисковый запрос.')));return}
  if(onlyHTTPS&&url.startsWith('http:')&&!/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(url)){hideFloat();requestHTTPS(url);return}
  if(!bridge){hideFloat();if(temporary(current))openPanel(tr('Нужен KASE'),el('p',tr('Запусти KASE.exe, чтобы открыть вкладку в режиме инкогнито.')));else location.assign(url);return}
+ // Se siamo sulla K (Home fissa), apre sempre in una nuova scheda normale lasciando pulita la Home.
+ if(isHome(current)){
+   HOME_TAB.draft='';
+   if($('search'))$('search').value='';
+   if(!add(false))return
+ }
  // Invia subito l'IPC di navigazione a Rust (ms 0) prima di chiudere overlay/renderizzare.
- current.restoring=false;current.lazy=false;current.draft='';current.updates=false;current.url=url;current.issue=null;current.title=hostname(url);current.loading=true;
+ current.restoring=false;current.lazy=false;current.returnUrl='';current.returnTitle='';current.draft='';current.updates=false;current.url=url;current.issue=null;current.title=hostname(url);current.loading=true;
  send(current.compat?'compat':current.privateTab?'private':'go',current.id,url);
  if(modal.open)modal.close();
  hideFloat();
@@ -563,6 +582,9 @@ function render(force=false){
  $('status').setAttribute('aria-label',current.url?tr('Адрес сайта'):tr('Главная'));
  const updates=!!current.updates;
  if(force)clock();
+ const onHome=isHome(current);
+ $('logo').classList.toggle('active',onHome);
+ $('logo').setAttribute('aria-current',onHome?'page':'false');
  document.querySelector('main').hidden=updates||!!current.url;deviceState();if(prompts.size)showPrompt();
  $('updatesPage').hidden=!updates;
  $('autoBlink').checked=blink&&motion;
@@ -841,6 +863,7 @@ for(const field of [$('address'),$('search')]){
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.query,#address,#suggest'))hideFloat()});
 document.addEventListener('focusin',e=>{if(!e.target.closest('.query,#address,#suggest'))hideFloat()});
 document.addEventListener('keydown',e=>{
+ if(e.key==='F5'||((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='r')){e.preventDefault();if(current?.url)key('reload');return}
  if(e.key==='Escape'){
     hideFloat();if(e.target.closest('#engines'))$('provider').focus()
  }
@@ -850,11 +873,13 @@ document.addEventListener('keydown',e=>{
  e.preventDefault();const ix=choices.indexOf(document.activeElement);
  choices[ix<0?(e.key==='ArrowDown'?0:choices.length-1):(ix+(e.key==='ArrowDown'?1:-1)+choices.length)%choices.length].focus()
 });
+document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault()});
+function clearTabBackdrop(){const b=$('tabBackdrop');if(b){b.hidden=true;b.onload=null;b.onerror=null;b.removeAttribute('src')}}
 function syncPanel(){
  if(!modal.open)return;
  const over=!!current?.url;
  modal.classList.toggle('overSite',over);
- if(!over){send('panel-close');send('show',0);return}
+ if(!over){clearTabBackdrop();send('panel-close');send('show',0);return}
  const x=modal.offsetLeft,y=modal.offsetTop;
  send('panel-box',Math.max(0,x),Math.max(0,y),x+modal.offsetWidth,y+modal.offsetHeight)
 }
@@ -895,7 +920,7 @@ function dialog(title,items,side=false,back=null){
 }
 function openPanel(heading,...items){dialog(heading,items)}
 let keepAddressFocus=false;
-modal.onclose=()=>{if(!modal.open){const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;panelRun?.cancel();panelRun=null;box.inert=false;refreshHistory=null;send('panel-close',keepAddr?0:1);if(!keepAddr)send('show',current.url?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
+modal.onclose=()=>{if(!modal.open){clearTabBackdrop();const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;panelRun?.cancel();panelRun=null;box.inert=false;refreshHistory=null;send('panel-close',keepAddr?0:1);if(!keepAddr)send('show',current.url?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
 $('dismiss').onclick=dismissPanel;
 modal.oncancel=e=>{e.preventDefault();dismissPanel()};
 modal.onclick=e=>{if(e.target===modal&&!clearing){const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dismissPanel()}};
@@ -928,7 +953,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.5.1';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.5.2';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -1000,28 +1025,19 @@ function restoreToggle(){
 }
 function resume(){
  const prev=startSession;startSession=null;
- if(startupMode==='new_tab'||!restoreOn||!bridge||!Array.isArray(prev?.items))return add();
+ if(startupMode==='new_tab'||!restoreOn||!bridge||!Array.isArray(prev?.items)){goHome(false);return}
  let selected;
  prev.items.slice(0,100).forEach((v,i)=>{
    if(!v||typeof v.url!=='string')return;
    const url=safeURL(v.url);
    if(v.url&&!url)return;
    const updates=!url&&!!v.updates;
-   const title=url?(typeof v.title==='string'&&v.title?v.title.slice(0,256):hostname(url)):updates?tr('Обновления'):tr('Новая вкладка');
+   if(!url&&!updates)return;
+   const title=url?(typeof v.title==='string'&&v.title?v.title.slice(0,256):hostname(url)):tr('Обновления');
    const t={id:++id,url,title,pinned:!!v.pinned,privateTab:false,updates,lazy:!!url,muted:false,zoom:100};
    tabs.push(t);if(i===prev.active)selected=t
  });
- if(!tabs.length)return add();
- if(startupMode==='restore_and_new_tab'){
-   let homeTab=tabs.find(t=>!t.url&&!t.updates&&!t.privateTab);
-   if(!homeTab){
-     homeTab={id:++id,url:'',title:tr('Новая вкладка'),pinned:false,privateTab:false,updates:false,lazy:false,muted:false,zoom:100};
-     tabs.push(homeTab)
-   }
-   current=homeTab;
-   showTab();
-   return
- }
+ if(!tabs.length||startupMode==='restore_and_new_tab'){goHome(false);return}
  current=selected||tabs[0];
  if(current.url||current.updates)skipIntro();
  showTab()
@@ -1457,7 +1473,7 @@ function extraSettings(){
 }
 
 function t3(it,en,ru){return language==='it'?it:language==='ru'?ru:en}
-let detectedBrowsers=null,importBusy=false,pendingUpdate=null,autoImportPending=false;
+let detectedBrowsers=null,importBusy=false,pendingUpdate=null;
 function openTabsLazy(entries){
  let opened=0;
  const existing=new Set(tabs.map(t=>t.url).filter(Boolean));
@@ -1522,7 +1538,7 @@ function paintInstalledExts(){
    return
  }
  if(!installedExts.length){
-   boxEl.append(el('p',t3('Nessuna estensione installata. Clicca «Importa estensioni da altri browser» per scegliere quali portare da Brave, Chrome, Edge o Opera.','No extensions installed yet. Click «Import extensions from other browsers» to pick extensions from Brave, Chrome, Edge or Opera.','Расширений пока нет. Нажмите «Импорт расширений» выше.'),'fine'));
+   boxEl.append(el('p',t3('Nessuna estensione installata. Clicca «Importa estensioni da altri browser» per scegliere quali portare dai browser rilevati su questo PC.','No extensions installed yet. Click «Import extensions from other browsers» to pick extensions from the browsers detected on this PC.','Расширений пока нет. Нажмите «Импорт расширений» выше.'),'fine'));
    return
  }
  for(const ext of installedExts){
@@ -1583,22 +1599,6 @@ function mergeImportedData(msg){
    save('tabSets',sessions)
  }
 
- const wasAuto=autoImportPending||!!msg.auto;
- autoImportPending=false;
- if(wasAuto){
-   save('autoImportDone',true);
-   const opened=openTabsLazy(tabEntries);
-   render();
-   if(addedBm||addedHist||opened){
-     notify(t3(
-       `Trasferiti da ${msg.browser}: ${addedBm} preferiti, ${addedHist} cronologia, ${opened} schede`,
-       `Imported from ${msg.browser}: ${addedBm} bookmarks, ${addedHist} history, ${opened} tabs`,
-       `Импорт из ${msg.browser}: закладок ${addedBm}, истории ${addedHist}, вкладок ${opened}`
-     ))
-   }
-   return
- }
-
  render();
  const extCount=Array.isArray(msg.extensions)?msg.extensions.length:0;
  const summary=t3(
@@ -1632,17 +1632,17 @@ function importPanel(onlyExts=false,back=null){
  if(importOnlyExts){
    rows.push(
      el('p',t3(
-       'Scegli le singole estensioni Chromium (MV3) da copiare in KASE da Brave, Chrome, Edge, Opera o Vivaldi.',
-       'Choose individual Chromium (MV3) extensions to copy into KASE from Brave, Chrome, Edge, Opera or Vivaldi.',
-       'Выберите отдельные расширения Chromium (MV3) для копирования в KASE.'
+       'Scegli le singole estensioni Chromium (MV3) dai browser rilevati su questo PC.',
+       'Choose individual Chromium (MV3) extensions from the browsers detected on this PC.',
+       'Выберите отдельные расширения Chromium (MV3) из браузеров, найденных на этом ПК.'
      ))
    )
  }else{
    rows.push(
      el('p',t3(
-       'Trasferisci preferiti, cronologia e schede aperte da Brave, Chrome, Edge, Opera, Vivaldi, Firefox o da un file HTML standard.',
-       'Transfer bookmarks, history and open tabs from Brave, Chrome, Edge, Opera, Vivaldi, Firefox or a standard HTML file.',
-       'Перенесите закладки, историю и открытые вкладки из Brave, Chrome, Edge, Opera, Vivaldi, Firefox или HTML-файла.'
+       'Trasferisci preferiti, cronologia e schede aperte dai browser Chromium e Firefox rilevati su questo PC, oppure da un file HTML standard. Funziona in sicurezza anche con i browser aperti.',
+       'Transfer bookmarks, history and open tabs from Chromium and Firefox browsers detected on this PC, or from a standard HTML file. Works safely even while browsers are open.',
+       'Перенесите закладки, историю и открытые вкладки из браузеров Chromium и Firefox, найденных на этом ПК, или из HTML-файла. Работает безопасно даже при открытых браузерах.'
      )),
      el('p',t3(
        'Per sicurezza KASE non legge mai cookie o password cifrate di altri browser: dovrai accedere ai tuoi account Google una sola volta in KASE.',
@@ -1713,6 +1713,8 @@ function paintDetectedBrowsers(bmBox,histBox,tabsBox,extBox){
    const head=el('div','','importHead');
    head.append(el('strong',b.name));
    const badges=el('div','','importBadges');
+   if(b.profile&&!String(b.name||'').toLowerCase().includes(String(b.profile).toLowerCase()))badges.append(el('span',String(b.profile)));
+   if(b.family==='firefox'&&!String(b.name||'').toLowerCase().includes('firefox'))badges.append(el('span','Firefox'));
    if(!importOnlyExts&&b.bookmarks)badges.append(el('span',t3('Preferiti','Bookmarks','Закладки')));
    if(!importOnlyExts&&b.history)badges.append(el('span',t3('Cronologia','History','История')));
    if(!importOnlyExts&&b.tabs)badges.append(el('span',t3('Schede','Tabs','Вкладки')));
@@ -1724,7 +1726,7 @@ function paintDetectedBrowsers(bmBox,histBox,tabsBox,extBox){
    const extChecks=[];
    if(exts.length){
      const det=el('details','','extDetails');
-     det.open=importOnlyExts||b.id==='brave';
+     det.open=importOnlyExts||b===listToShow[0];
      det.append(el('summary',t3(`Scegli estensioni da importare (${exts.length})`,`Choose extensions to import (${exts.length})`,`Выбрать расширения (${exts.length})`)));
      const cl=el('div','','extChecklist');
      for(const e of exts){
@@ -1867,7 +1869,7 @@ function settings(section=0){
  resetBgBtn.id='customBgReset';resetBgBtn.disabled=!hasCustomBg;resetBgBtn.hidden=!hasCustomBg;
  customBgBtns.append(pickBgBtn,resetBgBtn);
  customBgRow.append(el('span',tr('Изображение новой вкладки')),customBgBtns);
- const importBtn=item('download',t3('Importa da altri browser','Import from other browsers','Импорт из других браузеров'),()=>importPanel(false,()=>settings(0)),'Brave · Chrome · Edge · Opera');
+ const importBtn=item('download',t3('Importa da altri browser','Import from other browsers','Импорт из других браузеров'),()=>importPanel(false,()=>settings(0)),t3('Rilevamento automatico','Auto-detect','Автопоиск'));
  const panels=[
   [defaults,importBtn,group(languageRow),heading('Запуск'),group(restore,loginRow,introRow)],
   [heading('Поиск и часы'),group(engineRow,clockRows.children[2],timeRow,clockRows.children[0],clockRows.children[1]),shortcuts,cmd,reset(1)],
@@ -1955,7 +1957,7 @@ function paintFiles(){
 
 function menu(){
  const rows=[
-  item('plus',tr('Новая обычная вкладка'),()=>{if(add())$('address').focus()}),
+  item('plus',tr('Новая обычная вкладка'),()=>{modal.close();goHome(true)},'Ctrl+T'),
   item('mask',tr('Режим инкогнито'),()=>key('private'),'Ctrl+Shift+N'),
   item('layers',tr('Управление вкладкой'),()=>tabTools(current)),
   item('command',tr('Быстрые команды'),commands,'Ctrl+Shift+P'),
@@ -2243,9 +2245,8 @@ function key(cmd){
  case 'commands':commands();break;
  case 'mute':if(current.url)toggleMute(current);break;
  case 'reading':readLater();break;
- case 'regular':if(add(false))$('address').focus();break;
- case 'new':if(add(!!current.privateTab))$('address').focus();break;
- case 'close':if(modal.open){if(!box.inert)dismissPanel()}else closeTab(current);break;
+ case 'regular':case 'new':goHome(true);break;
+ case 'close':if(modal.open){if(!box.inert)dismissPanel()}else if(!isHome(current))closeTab(current);break;
  case 'focus':if(modal.open){keepAddressFocus=true;modal.close()}$('address').focus();$('address').select();break;
  case 'favorite':toggleMark();break;
  case 'list':favorites();break;
@@ -2253,11 +2254,11 @@ function key(cmd){
  case 'downloads':downloads();break;
  case 'switch':library('tabs');break;
  case 'reopen':reopen();break;
- case 'cycle':case 'prev':current=tabs[(tabs.indexOf(current)+(cmd==='cycle'?1:-1)+tabs.length)%tabs.length];showTab();break;
- case 'home':home();break;
+ case 'cycle':case 'prev':if(!tabs.length){goHome(false);break}if(isHome(current)){current=cmd==='cycle'?tabs[0]:tabs.at(-1);showTab();break}current=tabs[(tabs.indexOf(current)+(cmd==='cycle'?1:-1)+tabs.length)%tabs.length];showTab();break;
+ case 'home':goHome(false);break;
  case 'copy-url':if(current&&!current.updates&&safeURL(current.url)){if(_wryIpc)send('copy-text',current.url);else navigator.clipboard?.writeText(current.url).catch(()=>{});notify(t3('Link copiato','Link copied','Ссылка скопирована'))}break;
  case 'reload':if(current.issue||current.lazy){navigate(current.url);break}if(current.url)send(cmd,current.id);break;
- case 'back':case 'next':case 'stop':if(current.url)send(cmd,current.id);break;
+ case 'back':case 'next':case 'stop':if(!isHome(current)&&current.url)send(cmd,current.id);break;
  }
 }
 
@@ -2293,18 +2294,9 @@ function handleKaseMessage(msg){
    if(u&&add(false))navigate(u);
    return
  }
+ if(op==='tab-preview-ready'){const seq=+msg.seq||0;if(!modal.open||!current?.url){clearTabBackdrop();send('panel-reveal',seq);return}const img=$('tabBackdrop');if(!img){send('panel-reveal',seq);return}let done=false;const reveal=()=>{if(done)return;done=true;if(!modal.open||!current?.url){clearTabBackdrop();return}img.hidden=false;requestAnimationFrame(()=>send('panel-reveal',seq))};img.onload=reveal;img.onerror=()=>{if(done)return;done=true;img.hidden=true;requestAnimationFrame(()=>send('panel-reveal',seq))};img.src='tab-preview?t='+(seq||Date.now());return}
  if(op==='import-browsers'){
    detectedBrowsers=Array.isArray(msg.browsers)?msg.browsers:[];
-   if(autoImportPending){
-     const pick=detectedBrowsers.find(b=>b.id==='brave')||detectedBrowsers.find(b=>b.id==='chrome')||detectedBrowsers.find(b=>b.id==='edge')||detectedBrowsers[0];
-     if(pick){
-       importBusy=true;
-       send('import-run',pick.id,true,true,true)
-     }else{
-       autoImportPending=false;save('autoImportDone',true)
-     }
-     return
-   }
    if(modal.open&&$('importList')){
      const checks=[...box.querySelectorAll('.set input[type=checkbox]')];
      paintDetectedBrowsers(checks[0],checks[1],checks[2],checks[3])
@@ -2351,7 +2343,7 @@ function handleKaseMessage(msg){
    if(dt===current){
      const alt=tabs.find(t=>t!==dt&&!t.url&&!t.updates)||tabs.find(t=>t!==dt&&!t.discarded);
      if(alt){current=alt;showTab()}
-     else{add()}
+     else{goHome(false)}
    }else{
      renderTabs()
    }
@@ -2412,7 +2404,7 @@ function handleKaseMessage(msg){
      try{for(const [k,v] of Object.entries(preservedBeforeClear))if(v!==null)localStorage.setItem(k,v)}catch{}
      preservedBeforeClear=null;
    }
-   rules=[];save('devices',[]);clearing=false;tabs=[];closed=[];visits=[];searches=[];save('searches',[]);save('visits',visits);lastSaved='';save('lastSession',null);add();
+   rules=[];save('devices',[]);clearing=false;tabs=[];closed=[];visits=[];searches=[];save('searches',[]);save('visits',visits);lastSaved='';save('lastSession',null);goHome(false);
    openPanel(tr('Данные сайтов'),el('p',tr('Данные удалены.')));return
  }
  if(clearing)return;
@@ -2470,7 +2462,7 @@ window.addEventListener('kase-msg',e=>handleKaseMessage(e.detail));
 $('urlForm').onsubmit=e=>{e.preventDefault();submitText($('address').value)};
 $('searchForm').onsubmit=e=>{e.preventDefault();submitText($('search').value)};
 
-$('logo').onclick=$('home').onclick=home;
+$('logo').onclick=logoHome;
 $('back').onclick=()=>key('back');$('next').onclick=()=>key('next');$('reload').onclick=()=>key(current.loading?'stop':'reload');
 $('addTab').onclick=()=>key('new');$('motion').onclick=()=>changeMotion(!(motion&&(hairOn||blink||shower)));
 $('custom').onclick=settings;$('settings').onclick=menu;$('privacy').onclick=privacy;$('favorites').onclick=favorites;$('star').onclick=toggleMark;
@@ -2481,7 +2473,22 @@ $('exit').onclick=()=>{
  if(!hasIncognito){snapshotNow();send('exit');return}
  openPanel(tr('Закрыть окно'),el('p',t3('Ci sono schede in incognito aperte: chiudendo KASE verranno eliminate senza ripristino.','Incognito tabs are open: closing KASE will discard them without restore.','Открыты вкладки инкогнито: при закрытии KASE они будут удалены без восстановления.')),button(t3('Chiudi KASE','Close KASE','Закрыть KASE'),()=>{snapshotNow();send('exit')},'action primary'),button(tr('Отмена'),()=>modal.close()))
 };
-$('drag').onmousedown=e=>{if(owner===$('address')){closeHints();$('address').blur()}if(e.button===0)send('drag')};$('drag').ondblclick=()=>send('max');
+let dragCleanup=null;
+$('drag').onmousedown=e=>{
+ if(owner===$('address')){closeHints();$('address').blur()}
+ if(e.button!==0)return;
+ if(dragCleanup){dragCleanup();dragCleanup=null}
+ if(e.detail>=2){e.preventDefault();send('max');return}
+ const sx=e.clientX,sy=e.clientY,ac=new AbortController(),opts={signal:ac.signal};
+ const stop=()=>{ac.abort();if(dragCleanup===stop)dragCleanup=null};
+ dragCleanup=stop;
+ window.addEventListener('pointermove',ev=>{
+   if(Math.hypot(ev.clientX-sx,ev.clientY-sy)>=4){stop();send('drag')}
+ },opts);
+ window.addEventListener('pointerup',stop,opts);
+ window.addEventListener('pointercancel',stop,opts);
+ window.addEventListener('blur',stop,opts)
+};
 for(const k of ['min','max','exit'])$(k).addEventListener('mousedown',()=>{if(owner===$('address')){closeHints();$('address').blur()}});
 $('tabs').onwheel=e=>{if(e.deltaY){e.preventDefault();$('tabs').scrollLeft+=e.deltaY}};
 $('versionTab').onclick=showUpdates;
@@ -2514,9 +2521,7 @@ if($('installUpdate'))$('installUpdate').onclick=()=>{
 };
 $('autoBlink').onchange=e=>changeBlink(e.target.checked);
 $('leaveRelease').onclick=()=>{
- const available=tabs.find(t=>!t.url&&!t.updates&&t.privateTab===current.privateTab);
- if(!available){home();return}
- const old=current;current=available;showTab();if(!old.pinned)closeTab(old)
+ const old=current;goHome(false);if(!isHome(old)&&!old.pinned)closeTab(old)
 };
 $('hiddenMode').onclick=privacy;$('palette').onclick=commands;$('later').onclick=readLater;
 if($('tabLayout'))$('tabLayout').onclick=()=>{
@@ -2538,10 +2543,6 @@ window.addEventListener('focus',()=>{winFocused=true;document.documentElement.da
 appearance();resume();engineState();renderQuick();
 if(cleanupFailure)notify(tr('Не удалось очистить сохранённую сессию'));
 send('ready');
-if(bridge&&!read('autoImportDone',false)){
- autoImportPending=true;
- setTimeout(()=>send('import-detect'),350)
-}
 if(bridge){
  setTimeout(()=>{
    const src=read('updateSource','')||DEFAULT_UPDATE_SOURCE;
