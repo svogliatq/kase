@@ -417,6 +417,22 @@ impl ShieldEngine {
         strip_tracking_url(url)
     }
 
+    pub fn strip_url_for_tab(&self, tab_id: u64, url: &str) -> Option<String> {
+        if self.level_fast.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        let s = self.settings.read().ok()?;
+        if s.level == 0 || !s.strip_tracking_params {
+            return None;
+        }
+        if let Some(host) = extract_host(url) {
+            if self.is_private_excluded(tab_id, &host) || s.is_excluded(&host) {
+                return None;
+            }
+        }
+        strip_tracking_url(url)
+    }
+
     pub fn build_document_start_script(&self, tab_id: u64, is_private: bool) -> String {
         let s = self.snapshot();
         let mut excluded: Vec<String> = s.excluded_domains.iter().cloned().collect();
@@ -815,6 +831,7 @@ pub fn strip_tracking_url(url: &str) -> Option<String> {
         return None;
     }
 
+    let host = extract_host(url).unwrap_or_default();
     let mut kept: Vec<&str> = Vec::new();
     let mut removed = false;
     for pair in query.split('&') {
@@ -822,7 +839,7 @@ pub fn strip_tracking_url(url: &str) -> Option<String> {
             continue;
         }
         let key = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
-        if is_tracking_param(&key) {
+        if is_tracking_param(&key, &host) {
             removed = true;
         } else {
             kept.push(pair);
@@ -841,9 +858,15 @@ pub fn strip_tracking_url(url: &str) -> Option<String> {
     Some(out)
 }
 
-fn is_tracking_param(key: &str) -> bool {
+fn is_tracking_param(key: &str, host: &str) -> bool {
     if key.starts_with("utm_") {
         return true;
+    }
+    if key == "si" {
+        return host == "youtube.com"
+            || host.ends_with(".youtube.com")
+            || host == "youtu.be"
+            || host == "open.spotify.com";
     }
     matches!(
         key,
@@ -857,7 +880,6 @@ fn is_tracking_param(key: &str) -> bool {
             | "mc_cid"
             | "mc_eid"
             | "igshid"
-            | "si"
             | "twclid"
             | "ttclid"
             | "li_fat_id"

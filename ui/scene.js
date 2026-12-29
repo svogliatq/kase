@@ -272,12 +272,13 @@
  // Offscreen starfield cache forced at dpr = 1; ignores 0x0 during window minimize.
  const starCache=document.createElement('canvas');
  const starCacheCtx=starCache.getContext('2d');
- let lastSkyW=0,lastSkyH=0;
+ let lastSkyW=0,lastSkyH=0,lastFullSky=null;
 
  function buildSky(w,h){
    if(!starCacheCtx||w<=0||h<=0)return;
-   if(lastSkyW===w&&lastSkyH===h)return;
-   lastSkyW=w;lastSkyH=h;
+   const fullSky=document.documentElement.dataset.homePos==='center';
+   if(lastSkyW===w&&lastSkyH===h&&lastFullSky===fullSky)return;
+   lastSkyW=w;lastSkyH=h;lastFullSky=fullSky;
    starCache.width=w;starCache.height=h;
    starCacheCtx.clearRect(0,0,w,h);
    let seed=9109;
@@ -285,9 +286,13 @@
    for(let i=0;i<total;i++){
      seed=(Math.imul(seed,1664525)+1013904223)>>>0;const u=seed/4294967296;
      seed=(Math.imul(seed,1664525)+1013904223)>>>0;const v=seed/4294967296;
-     if(u<0.48)continue;
+     if(!fullSky&&u<0.48)continue;
      seed=(Math.imul(seed,1664525)+1013904223)>>>0;const r1=seed/4294967296;
-     if(v>0.24&&v<0.74&&u>0.51&&u<0.95&&r1<0.88)continue;
+     if(fullSky){
+       if(u>0.27&&u<0.73&&v>0.24&&v<0.74&&r1<0.88)continue;
+     }else{
+       if(v>0.24&&v<0.74&&u>0.51&&u<0.95&&r1<0.88)continue;
+     }
      seed=(Math.imul(seed,1664525)+1013904223)>>>0;const r2=seed/4294967296;
      seed=(Math.imul(seed,1664525)+1013904223)>>>0;const r3=seed/4294967296;
      const x=u*w,y=v*h,r=0.35+Math.pow(r2,4)*1.35;
@@ -304,7 +309,8 @@
    const w=sky.clientWidth|0,h=sky.clientHeight|0;
    // Ignore 0x0 minimize dimensions so background never jumps or wipes cache.
    if(!ready||w<=0||h<=0)return;
-   if(lastSkyW!==w||lastSkyH!==h||sky.width!==w||sky.height!==h||forceBlit){
+   const fullSky=document.documentElement.dataset.homePos==='center';
+   if(lastSkyW!==w||lastSkyH!==h||lastFullSky!==fullSky||sky.width!==w||sky.height!==h||forceBlit){
      buildSky(w,h);
      if(sky.width!==w)sky.width=w;
      if(sky.height!==h)sky.height=h;
@@ -408,7 +414,7 @@
    if(isBlink&&!eyelids)nextBlink=clock+2.25;
    if(isBlink&&restoring&&clock>0)nextBlink=clock+1.05;
    eyelids=isBlink;
-   if(enabled&&!isOn&&canvas.width){
+   if(enabled&&!isOn&&isShow&&canvas.width){
      ctx.clearRect(0,0,430,900);
      ctx.clearRect(1106,295,128,300);
    }
@@ -417,9 +423,12 @@
  };
 
  document.addEventListener('visibilitychange',()=>sync(!document.hidden));
- const observer=new ResizeObserver(()=>{if(visible&&!document.hidden)resize(false)});
+ let resizeTimer=0;
+ const observer=new ResizeObserver(()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(visible&&!document.hidden)resize(false)},100)});
  observer.observe(image);
  observer.observe(sky);
+ const posObserver=new MutationObserver(()=>{if(ready)resize(true)});
+ posObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-home-pos']});
 
  function start(){
    if(ready||!image.naturalWidth)return;
@@ -434,20 +443,21 @@
 (()=>{
  const sky=document.getElementById('meteors');
  if(!sky)return;
- let active=false;
+ let active=false,rate=1;
+ // Coordinates recalibrated for #meteors positioned at left: 41% (nx = (x - 41) / 59 * 100).
  const paths=[
-   [89, -4,32,36,163,0.98,1.48,3.8,0.72],
-   [73, -6,36,32,102,0.72,1.29,4.7,-0.32],
-   [108,13,30,31,128,0.78,1.44,4.8,-1.30],
-   [66, -3,31,28, 72,0.58,1.62,5.1,0.26],
-   [98,  3,35,38,151,0.91,1.61,4.3,-2.62],
-   [80,  2,33,30, 82,0.82,1.49,4.1,-3.65],
-   [96, 59,32,38,108,0.82,1.64,4.4,0.91],
-   [78, 62,34,32,154,0.93,1.33,4.1,-0.60],
-   [109,57,30,33, 75,0.62,1.84,4.5,-1.56],
-   [88, 65,33,31, 99,0.73,1.46,4.2,-2.55],
-   [104,54,30,41,176,0.96,1.64,5.4,-3.60],
-   [65, 57,35,23, 80,0.57,1.44,4.4,-4.59]
+   [81.36, -4,32,36,163,0.98,1.48,3.8,0.72],
+   [54.24, -6,36,32,102,0.72,1.29,4.7,-0.32],
+   [113.56,13,30,31,128,0.78,1.44,4.8,-1.30],
+   [42.37, -3,31,28, 72,0.58,1.62,5.1,0.26],
+   [96.61,  3,35,38,151,0.91,1.61,4.3,-2.62],
+   [66.10,  2,33,30, 82,0.82,1.49,4.1,-3.65],
+   [93.22, 59,32,38,108,0.82,1.64,4.4,0.91],
+   [62.71, 62,34,32,154,0.93,1.33,4.1,-0.60],
+   [115.25,57,30,33, 75,0.62,1.84,4.5,-1.56],
+   [79.66, 65,33,31, 99,0.73,1.46,4.2,-2.55],
+   [106.78,54,30,41,176,0.96,1.64,5.4,-3.60],
+   [40.68, 57,35,23, 80,0.57,1.44,4.4,-4.59]
  ];
  const tracks=[];
  function build(){
@@ -462,15 +472,25 @@
        transform:'rotate(-'+a+'deg) translateX('+(-u*d)+'vw)'
      }));
      frames.push({offset:1,opacity:0,transform:frames[4].transform});
-     tracks.push(n.animate(frames,{duration:1000*span,delay:-phase*1000,iterations:Infinity,fill:'both'}));
+     const anim=n.animate(frames,{duration:1000*span,delay:-phase*1000,iterations:Infinity,fill:'both'});
+     anim.playbackRate=rate;
+     tracks.push(anim);
    }
  }
  function sync(){
    const show=active&&!document.hidden;
    sky.hidden=!show;
    if(show&&!tracks.length)build();
-   for(let i=0;i<tracks.length;i++)show?tracks[i].play():tracks[i].pause();
+   for(let i=0;i<tracks.length;i++){
+     tracks[i].playbackRate=rate;
+     show?tracks[i].play():tracks[i].pause();
+   }
  }
- window.starfall=on=>{if(active!==on){active=on;sync()}};
+ window.starfall=(on,mode)=>{
+   const m=mode!==undefined?String(mode||'30').toLowerCase():undefined;
+   const nextRate=m==='15'?0.65:m==='24'?0.85:m!==undefined?1.0:rate;
+   const nextActive=m==='off'?false:!!on;
+   if(active!==nextActive||rate!==nextRate){active=nextActive;rate=nextRate;sync()}
+ };
  document.addEventListener('visibilitychange',sync);
 })();

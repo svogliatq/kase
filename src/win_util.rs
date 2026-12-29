@@ -81,7 +81,7 @@ mod imp {
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     type Handle = *mut c_void;
 
@@ -91,6 +91,8 @@ mod imp {
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const PROCESS_SET_QUOTA: u32 = 0x0100;
     const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
     const INVALID_HANDLE_VALUE: isize = -1;
     const MONITOR_DEFAULTTONEAREST: u32 = 2;
     const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
@@ -206,6 +208,7 @@ mod imp {
         fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
         fn OpenProcess(desired_access: u32, inherit_handle: i32, pid: u32) -> Handle;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
         fn CloseHandle(handle: Handle) -> i32;
     }
 
@@ -257,14 +260,26 @@ mod imp {
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
     static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
     static IS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+    static OLED_BLACK: AtomicBool = AtomicBool::new(false);
     static FULLSCREEN_SIZE: AtomicU64 = AtomicU64::new(0);
     static FS_SAVED: OnceLock<Mutex<Option<FullscreenSaved>>> = OnceLock::new();
     static DARK_BRUSH: AtomicIsize = AtomicIsize::new(0);
+    static APPCOMMAND_CB: OnceLock<Mutex<Option<Arc<dyn Fn(u8) + Send + Sync + 'static>>>> =
+        OnceLock::new();
 
     const WM_ERASEBKGND: u32 = 0x0014;
     const WM_NCCALCSIZE: u32 = 0x0083;
     const WM_NCHITTEST: u32 = 0x0084;
+    const WM_APPCOMMAND: u32 = 0x0319;
+    const APPCOMMAND_BROWSER_BACKWARD: u16 = 1;
+    const APPCOMMAND_BROWSER_FORWARD: u16 = 2;
     const BLACK_BRUSH: i32 = 4;
+
+    pub fn set_appcommand_handler<F: Fn(u8) + Send + Sync + 'static>(f: F) {
+        if let Ok(mut guard) = APPCOMMAND_CB.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = Some(Arc::new(f));
+        }
+    }
 
     const HTCLIENT: isize = 1;
     const SW_SHOWMAXIMIZED: i32 = 3;
@@ -296,27 +311,12 @@ mod imp {
             WM_ERASEBKGND => {
                 let mut rc = Rect::default();
                 if GetClientRect(hwnd, &mut rc) != 0 {
-                    let brush = if IS_FULLSCREEN.load(Ordering::Relaxed) {
+                    let brush = if IS_FULLSCREEN.load(Ordering::Relaxed)
+                        || OLED_BLACK.load(Ordering::Relaxed)
+                    {
                         GetStockObject(BLACK_BRUSH)
                     } else {
-                        let cached = DARK_BRUSH.load(Ordering::Relaxed);
-                        if cached != 0 {
-                            cached as Handle
-                        } else {
-                            // COLORREF = 0x00BBGGRR -> #09090b
-                            let b = CreateSolidBrush(0x000B_0909);
-                            if !b.is_null() {
-                                let _ = DARK_BRUSH.compare_exchange(
-                                    0,
-                                    b as isize,
-                                    Ordering::Relaxed,
-                                    Ordering::Relaxed,
-                                );
-                                b
-                            } else {
-                                GetStockObject(BLACK_BRUSH)
-                            }
-                        }
+                        get_or_create_dark_brush()
                     };
                     if !brush.is_null() {
                         let _ = FillRect(wparam as Handle, &rc, brush);
@@ -389,6 +389,25 @@ mod imp {
                     }
                 }
             }
+            WM_APPCOMMAND => {
+                let cmd = ((lparam as usize >> 16) & 0x0FFF) as u16;
+                let dir = if cmd == APPCOMMAND_BROWSER_BACKWARD {
+                    1u8
+                } else if cmd == APPCOMMAND_BROWSER_FORWARD {
+                    2u8
+                } else {
+                    0u8
+                };
+                if dir != 0 {
+                    let cb = APPCOMMAND_CB
+                        .get()
+                        .and_then(|m| m.lock().ok().and_then(|g| g.clone()));
+                    if let Some(f) = cb {
+                        f(dir);
+                        return 1;
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -421,6 +440,28 @@ mod imp {
         unsafe { GetStockObject(BLACK_BRUSH) }
     }
 
+    pub fn set_oled_black_flag(on: bool) {
+        OLED_BLACK.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_oled_black(hwnd: Handle, on: bool) {
+        OLED_BLACK.store(on, Ordering::Relaxed);
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let brush = if on || IS_FULLSCREEN.load(Ordering::Relaxed) {
+                GetStockObject(BLACK_BRUSH)
+            } else {
+                get_or_create_dark_brush()
+            };
+            if !brush.is_null() {
+                let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush as isize);
+            }
+            let _ = InvalidateRect(hwnd, std::ptr::null(), 1);
+        }
+    }
+
     pub fn install_borderless_subclass(hwnd: Handle) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
         if hwnd.is_null() {
@@ -434,7 +475,13 @@ mod imp {
             return;
         }
         unsafe {
-            let brush = get_or_create_dark_brush();
+            let brush = if IS_FULLSCREEN.load(Ordering::Relaxed)
+                || OLED_BLACK.load(Ordering::Relaxed)
+            {
+                GetStockObject(BLACK_BRUSH)
+            } else {
+                get_or_create_dark_brush()
+            };
             if !brush.is_null() {
                 let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush as isize);
             }
@@ -684,6 +731,48 @@ mod imp {
         }
     }
 
+    pub fn read_com_istream_limited(
+        stream: &windows::Win32::System::Com::IStream,
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        if max_bytes == 0 {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            let remaining = max_bytes.saturating_sub(out.len());
+            let to_read = chunk.len().min(remaining.saturating_add(1)) as u32;
+            let mut cb_read: u32 = 0;
+            let hr = unsafe {
+                stream.Read(
+                    chunk.as_mut_ptr() as *mut c_void,
+                    to_read,
+                    Some(&mut cb_read),
+                )
+            };
+            if hr.is_err() {
+                return None;
+            }
+            let n = cb_read as usize;
+            if n == 0 {
+                break;
+            }
+            if n > chunk.len() || out.len().saturating_add(n) > max_bytes {
+                return None;
+            }
+            out.extend_from_slice(&chunk[..n]);
+            if hr.0 == 1 {
+                break;
+            }
+        }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
+    }
+
     pub struct JobGuard {
         handle: Handle,
     }
@@ -899,6 +988,33 @@ mod imp {
             }
         }
     }
+
+    pub fn wait_pid_exit_with_pump(pid: u32, max_ms: u64) -> bool {
+        if pid == 0 {
+            return true;
+        }
+        unsafe {
+            let h = OpenProcess(SYNCHRONIZE, 0, pid);
+            if h.is_null() || h as isize == INVALID_HANDLE_VALUE {
+                return true;
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
+            let mut exited = false;
+            loop {
+                if WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
+                    exited = true;
+                    break;
+                }
+                pump_win32_messages();
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let _ = CloseHandle(h);
+            exited
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -922,6 +1038,12 @@ mod imp {
     pub fn show_error_dialog(_title: &str, _text: &str) {}
     pub fn set_window_cloaked(_hwnd: isize, _cloaked: bool) {}
     pub fn pump_win32_messages() {}
+    pub fn wait_pid_exit_with_pump(_pid: u32, _max_ms: u64) -> bool {
+        true
+    }
+    pub fn set_oled_black_flag(_on: bool) {}
+    pub fn set_oled_black(_hwnd: *mut core::ffi::c_void, _on: bool) {}
+    pub fn set_appcommand_handler<F: Fn(u8) + Send + Sync + 'static>(_f: F) {}
     pub fn install_borderless_subclass(_hwnd: *mut core::ffi::c_void) {}
     pub fn get_fullscreen_size() -> Option<(u32, u32)> {
         None
@@ -934,12 +1056,15 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub use imp::{
     clamp_window_state, create_hglobal_istream, get_fullscreen_size, install_borderless_subclass,
-    pump_win32_messages, read_hglobal_istream, set_fullscreen_frame, set_window_cloaked,
-    show_error_dialog, trim_working_set_safe, JobGuard,
+    pump_win32_messages, read_com_istream_limited, read_hglobal_istream, set_appcommand_handler,
+    set_fullscreen_frame, set_oled_black, set_oled_black_flag, set_window_cloaked,
+    show_error_dialog, trim_working_set_safe, wait_pid_exit_with_pump, JobGuard,
 };
 
 #[cfg(not(target_os = "windows"))]
 pub use imp::{
     clamp_window_state, get_fullscreen_size, install_borderless_subclass, pump_win32_messages,
-    set_fullscreen_frame, set_window_cloaked, show_error_dialog, trim_working_set_safe, JobGuard,
+    set_appcommand_handler, set_fullscreen_frame, set_oled_black, set_oled_black_flag,
+    set_window_cloaked, show_error_dialog, trim_working_set_safe, wait_pid_exit_with_pump,
+    JobGuard,
 };

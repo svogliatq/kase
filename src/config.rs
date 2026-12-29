@@ -16,6 +16,7 @@ pub struct AppConfig {
     pub anti_fingerprint: bool,
     pub shield_exceptions: Vec<String>,
     pub shield_total_blocked: u64,
+    pub oled_black: bool,
 }
 
 impl Default for AppConfig {
@@ -32,6 +33,7 @@ impl Default for AppConfig {
             anti_fingerprint: true,
             shield_exceptions: Vec::new(),
             shield_total_blocked: 0,
+            oled_black: false,
         }
     }
 }
@@ -112,7 +114,8 @@ pub fn load_config(data_root: &Path) -> AppConfig {
     let Ok(raw) = fs::read_to_string(&path) else {
         return AppConfig::default();
     };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+    let clean = raw.trim_start_matches('\u{feff}');
+    let Ok(v) = serde_json::from_str::<Value>(clean) else {
         return AppConfig::default();
     };
     let def = AppConfig::default();
@@ -158,6 +161,10 @@ pub fn load_config(data_root: &Path) -> AppConfig {
         .get("shieldTotalBlocked")
         .and_then(|x| x.as_u64())
         .unwrap_or(0);
+    let oled_black = v
+        .get("oledBlack")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(def.oled_black);
 
     AppConfig {
         fps,
@@ -171,6 +178,7 @@ pub fn load_config(data_root: &Path) -> AppConfig {
         anti_fingerprint,
         shield_exceptions,
         shield_total_blocked,
+        oled_black,
     }
 }
 
@@ -190,6 +198,7 @@ pub fn save_config(data_root: &Path, cfg: &AppConfig) -> bool {
         "antiFingerprint": cfg.anti_fingerprint,
         "shieldExceptions": cfg.shield_exceptions,
         "shieldTotalBlocked": cfg.shield_total_blocked,
+        "oledBlack": cfg.oled_black,
     });
     let Ok(serialized) = serde_json::to_string_pretty(&payload) else {
         return false;

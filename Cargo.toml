@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.6.5"
+version = "0.7.0"
 edition = "2021"
-description = "KASE 0.6.5 — Release di blindatura: updater verificato SHA-256, privacy Incognito, Shield ottimizzato e avvio fluido"
+description = "KASE 0.7.0 — Estetica, Personalizzazione (Bianco e Nero / Colore / OLED) e Favicon Native"
 
 [dependencies]
 http = "1"

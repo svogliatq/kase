@@ -14,6 +14,30 @@
 html,body{width:100%;height:100%;background:transparent;overflow:hidden;user-select:none;font:13px 'Segoe UI Variable','Segoe UI',Arial,sans-serif;color:#f4f4f7}
 body{display:flex;align-items:center;justify-content:center;padding:14px}
 body.suggestMode{align-items:flex-start;justify-content:stretch}
+body.statusMode{align-items:flex-end;justify-content:flex-start;padding:4px 8px}
+:root[data-oled="1"] .pill,:root[data-oled="1"] .suggestBox,:root[data-oled="1"] .statusPill{background:#000000;border-color:rgba(255,255,255,.22)}
+.statusPill{
+ max-width:calc(100vw - 16px);
+ min-height:24px;
+ padding:4px 10px;
+ border-radius:9px;
+ background:#111114;
+ border:1px solid rgba(255,255,255,.14);
+ box-shadow:0 4px 14px rgba(0,0,0,.45);
+ color:#e4e4ec;
+ font-size:12px;
+ line-height:1.25;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ opacity:0;
+ transform:translateY(3px);
+ transition:opacity 110ms ease,transform 110ms cubic-bezier(.22,1,.36,1);
+ will-change:opacity,transform;
+ pointer-events:none;
+}
+.statusPill.show{opacity:1;transform:translateY(0)}
+.statusPill[hidden]{display:none}
 .pill{
  display:inline-flex;align-items:center;gap:10px;
  max-width:1040px;
@@ -84,6 +108,7 @@ button.danger:hover:enabled{background:#311b21}
 .sMain svg{width:15px;height:15px;flex:none;color:#a6a7b3}
 .sMain span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sMain small{color:#8f8f9b;font-size:12px;max-width:36%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
+.sBadge{font-size:11px;font-weight:600;font-style:normal;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.16);color:var(--accent);white-space:nowrap;flex:none}
 .sDel{
  width:28px;height:28px;padding:0;margin-right:4px;
  display:flex;align-items:center;justify-content:center;
@@ -106,6 +131,7 @@ button.danger:hover:enabled{background:#311b21}
  <span id="toastText" class="toastText"></span>
 </div>
 <div id="suggestBox" class="suggestBox" role="listbox" hidden></div>
+<div id="statusPill" class="statusPill" aria-live="off" hidden></div>
 <script>
 'use strict';
 (()=>{
@@ -117,8 +143,9 @@ button.danger:hover:enabled{background:#311b21}
  const toastPill=document.getElementById('toastPill');
  const toastText=document.getElementById('toastText');
  const suggestBox=document.getElementById('suggestBox');
+ const statusPill=document.getElementById('statusPill');
 
- let mode=0; // 0=idle, 1=toast, 2=perm, 3=suggest
+ let mode=0; // 0=idle, 1=toast, 2=perm, 3=suggest, 4=status
  let activeSeq=0;
  let suggestSeq=0;
  let toastTimer=0;
@@ -161,6 +188,12 @@ button.danger:hover:enabled{background:#311b21}
   rafSizeId=requestAnimationFrame(()=>{
    rafSizeId=0;
    if(mode===0)return;
+   if(mode===4){
+    const w=Math.ceil(Math.max(el.offsetWidth,el.scrollWidth))+20;
+    const h=Math.ceil(Math.max(el.offsetHeight,el.scrollHeight))+12;
+    if(w>20&&h>16)post({cmd:'overlay-resize',w,h});
+    return;
+   }
    const w=Math.ceil(Math.max(el.offsetWidth,el.scrollWidth))+28;
    const h=Math.ceil(Math.min(Math.max(el.offsetHeight,el.scrollHeight),460))+28;
    if(w>40&&h>30)post({cmd:'overlay-resize',w,h});
@@ -188,9 +221,10 @@ button.danger:hover:enabled{background:#311b21}
 
  function showPerm(msg){
   clearAsync();
-  document.body.classList.remove('suggestMode');
+  document.body.classList.remove('suggestMode','statusMode');
   toastPill.classList.remove('show');toastPill.hidden=true;
   suggestBox.classList.remove('show');suggestBox.hidden=true;
+  statusPill.classList.remove('show');statusPill.hidden=true;
 
   mode=2;
   activeSeq=Number(msg.seq)||0;
@@ -235,8 +269,9 @@ button.danger:hover:enabled{background:#311b21}
  function showToast(msg){
   if(mode===2||mode===3)return;
   clearAsync();
-  document.body.classList.remove('suggestMode');
+  document.body.classList.remove('suggestMode','statusMode');
   suggestBox.classList.remove('show');suggestBox.hidden=true;
+  statusPill.classList.remove('show');statusPill.hidden=true;
   mode=1;
   toastText.textContent=String(msg.text||'');
   toastPill.hidden=false;
@@ -267,8 +302,12 @@ button.danger:hover:enabled{background:#311b21}
 
  function showSuggest(msg){
   if(mode===2)return;
+  const items=Array.isArray(msg.items)?msg.items:[];
+  if(!items.length){hideAll();return}
   clearAsync();
+  document.body.classList.remove('statusMode');
   toastPill.classList.remove('show');toastPill.hidden=true;
+  statusPill.classList.remove('show');statusPill.hidden=true;
   const wasSuggest=mode===3;
   mode=3;
   suggestSeq=Number(msg.seq)||0;
@@ -279,7 +318,6 @@ button.danger:hover:enabled{background:#311b21}
    hd.className='sTitle';hd.textContent=String(msg.title);
    suggestBox.append(hd);
   }
-  const items=Array.isArray(msg.items)?msg.items:[];
   const pick=Number(msg.pick);
   items.forEach((it,i)=>{
    const row=document.createElement('div');
@@ -289,6 +327,7 @@ button.danger:hover:enabled{background:#311b21}
    const sp=document.createElement('span');sp.textContent=String(it.title||'');
    const sm=document.createElement('small');sm.textContent=String(it.sub||'');
    btn.append(makeIcon(it.type||'search'),sp,sm);
+   if(it.badge){const bd=document.createElement('em');bd.className='sBadge';bd.textContent=String(it.badge);btn.append(bd)}
    btn.onmousedown=e=>{e.preventDefault();post({cmd:'overlay-suggest-action',index:i,seq:suggestSeq,action:'open'})};
    row.append(btn);
    if(it.canDelete){
@@ -313,13 +352,40 @@ button.danger:hover:enabled{background:#311b21}
   reportSize(suggestBox);
  }
 
- function hideAll(){
+ function showStatus(msg){
+  if(mode===1||mode===2||mode===3)return;
+  const text=String(msg.text||'').trim();
+  if(!text){if(mode===4)hideAll();return}
+  const wasStatus=mode===4;
   clearAsync();
-  mode=0;activeSeq=0;
+  mode=4;
   document.body.classList.remove('suggestMode');
+  document.body.classList.add('statusMode');
   permPill.classList.remove('show');permPill.hidden=true;
   toastPill.classList.remove('show');toastPill.hidden=true;
   suggestBox.classList.remove('show');suggestBox.hidden=true;
+  statusPill.textContent=text;
+  statusPill.hidden=false;
+  if(!wasStatus){
+   statusPill.classList.remove('show');
+   rafShowId=requestAnimationFrame(()=>{
+    rafShowId=0;
+    if(mode===4)statusPill.classList.add('show');
+   });
+  }else{
+   statusPill.classList.add('show');
+  }
+  reportSize(statusPill);
+ }
+
+ function hideAll(){
+  clearAsync();
+  mode=0;activeSeq=0;
+  document.body.classList.remove('suggestMode','statusMode');
+  permPill.classList.remove('show');permPill.hidden=true;
+  toastPill.classList.remove('show');toastPill.hidden=true;
+  suggestBox.classList.remove('show');suggestBox.hidden=true;
+  statusPill.classList.remove('show');statusPill.hidden=true;
  }
 
  document.addEventListener('keydown',e=>{
@@ -357,10 +423,13 @@ button.danger:hover:enabled{background:#311b21}
   if(msg.op==='tone'){
    const t=String(msg.tone||'moon');
    if(['moon','ice','iris','rose'].includes(t))document.documentElement.dataset.tone=t;
+  }else if(msg.op==='oled'){
+   document.documentElement.dataset.oled=msg.oled?'1':'0';
   }else if(msg.op==='perm')showPerm(msg);
   else if(msg.op==='toast')showToast(msg);
   else if(msg.op==='suggest')showSuggest(msg);
   else if(msg.op==='suggest-pick')markSuggestPick(Number(msg.pick));
+  else if(msg.op==='status')showStatus(msg);
   else if(msg.op==='hide')hideAll();
  });
 

@@ -4,11 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
-<style>html,body{background:#09090b;margin:0;}</style>
+<style>html,body{background:var(--bg-root,#09090b);margin:0;}</style>
 <title>KASE</title>
 <script src="boot.js"></script>
-<link rel="stylesheet" href="style.css?rev=0605">
-<script src="scene.js?rev=0605" defer></script><script src="i18n.js?rev=0605" defer></script><script src="ui.js?rev=0605" defer></script>
+<link rel="stylesheet" href="style.css?rev=0700">
+<script src="scene.js?rev=0700" defer></script><script src="i18n.js?rev=0700" defer></script><script src="ui.js?rev=0700" defer></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true"><div><img src="logo.png" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
@@ -17,7 +17,7 @@
  <button id="logo" title="KASE · Home" aria-label="Home"><img src="logo.png" alt="KASE"></button>
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
- <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.6.5">0.6.5</button>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.7.0">0.7.0</button>
  <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive"></button>
  <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+K)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
@@ -45,6 +45,7 @@
   M1253 1190 Q1271 1220 1280 1254 H1253Z"/>
  </svg></div></div>
  <div class="aura"></div><div id="meteors" aria-hidden="true" hidden></div><canvas id="sky" aria-hidden="true"></canvas>
+ <div id="homeText" aria-hidden="true" hidden></div>
  <button id="hiddenMode" data-i="mask" title="Privacy" hidden>Modalità incognito</button>
  <button id="clock" title="Calendario"><time></time><span id="date"></span></button>
  <section id="center">
@@ -67,8 +68,8 @@
    <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
-    <h3><img src="word.svg" alt="KASE"> <span>0.6.5</span></h3>
-    <p>Release di blindatura: updater verificato SHA-256, isolamento Incognito, filtro iframe ads e avvio KASE Fluid</p>
+    <h3><img src="word.svg" alt="KASE"> <span>0.7.0</span></h3>
+    <p>Bianco e Nero ↔ Modalità Colore, Colore personalizzato (riquadro 2D + barra arcobaleno), Nero puro OLED, Sfondi Home, Posizione Home (Destra / Sinistra Mirror / Centro Minimal), Icone siti in bianco e nero, Icone rapide e Favicon native</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
@@ -85,6 +86,8 @@
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
+    <h4>Estetica, Personalizzazione &amp; Favicon Native (0.7.0)</h4>
+    <p><strong>Bianco e Nero</strong> predefinito ↔ <strong>Modalità Colore</strong> in <em>Impostazioni → Aspetto</em>: lo sfondo personalizzato passa istantaneamente tra scala di grigi e colori pieni senza ricaricarlo, mentre le favicon e le icone rapide restano a colori con l'opzione dedicata <strong>Icone siti in bianco e nero</strong>. Nuovo <strong>Colore personalizzato</strong> compatto (riquadro 2D + barra arcobaleno, preset rapidi, <code>#HEX</code> validato, contrasto testo automatico e <em>Tinta barre e pannelli</em>) e toggle indipendente <strong>Nero puro OLED</strong> (<code>#000000</code> reale senza aloni o grigi lavati, persistito anche su Win32/WebView2 per zero flash all'avvio). Scelta <strong>Sfondo Home</strong> tra <em>Luna</em>, <em>Immagine</em> e <em>Colore / Gradiente</em> (0% CPU/GPU), <strong>Posizione Home</strong> (<em>Destra</em>, <em>Sinistra (Mirror)</em>, <em>Centro (Minimal)</em>) e <strong>icone personalizzate</strong> (<em>Automatica</em>, <em>Immagine</em> ≤ 96×96, <em>Testo / Emoji</em>) sui siti rapidi, tutto incluso nel backup JSON con <strong>backup anti-perdita sessione</strong>. Rimossa completamente la richiesta esterna per le favicon: ora arrivano in modo nativo via <code>ICoreWebView2_15</code> (cache locale solo fuori da Incognito/cronologia volatile), con nomi download univoci, strip di <code>?si=</code> mirato solo a GET su YouTube/Spotify e rifiniture <code>scene.js</code>.</p>
     <h4>Blindatura Sicurezza, Privacy Incognito &amp; Stabilità (0.6.5)</h4>
     <p>Aggiornamenti verificati esclusivamente sul repository ufficiale con controllo obbligatorio SHA-256 lato Rust e breakaway garantito. Rafforzati validazione OAuth per solo hostname, loopback rigoroso, shutdown ordinato, overlay anti-clamp e riattivazione SmartScreen. <strong>KASE Shield</strong> ora usa fast-return atomico, zero clonazioni sulle richieste, cache di header statici e filtro iframe tramite <code>Sec-Fetch-Dest</code>; eccezioni, contatori, seed e download in <em>Incognito</em> restano isolati e volatili in RAM. Rifiniti ricerca Impostazioni, <code>Ctrl+K</code>/<code>Ctrl+Shift+A</code>, popover lucchetto, persistenza immediata dello sfondo/outfit e avvio fluido anche con FPS <em>Off</em>.</p>
     <h4>Zero Flash Bianco &amp; Apertura KASE Fluid (0.6.4)</h4>

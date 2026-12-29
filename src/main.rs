@@ -19,6 +19,7 @@
 
 mod config;
 mod context_menu;
+mod favicon_cache;
 mod importer;
 mod shield;
 mod updater;
@@ -32,32 +33,39 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use http::Response;
 use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2Controller, ICoreWebView2Deferral,
-    ICoreWebView2Environment, ICoreWebView2NavigationCompletedEventArgs2,
-    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
-    ICoreWebView2PermissionRequestedEventHandler, ICoreWebView2Profile4, ICoreWebView2Profile7,
-    ICoreWebView2_13, ICoreWebView2_3, ICoreWebView2_8,
-    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
-    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2Controller,
+    ICoreWebView2Controller2, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2PermissionRequestedEventHandler,
+    ICoreWebView2Profile4, ICoreWebView2Profile7, ICoreWebView2_12, ICoreWebView2_13,
+    ICoreWebView2_15, ICoreWebView2_3, ICoreWebView2_8,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_JPEG,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, CapturePreviewCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler,
-    FocusChangedEventHandler, NavigationCompletedEventHandler, PermissionRequestedEventHandler,
-    ProcessFailedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
-    ProfileGetBrowserExtensionsCompletedHandler, SetPermissionStateCompletedHandler,
-    SourceChangedEventHandler, TrySuspendCompletedHandler, ZoomFactorChangedEventHandler,
+    ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
+    FocusChangedEventHandler, GetFaviconCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+    SetPermissionStateCompletedHandler, SourceChangedEventHandler,
+    StatusBarTextChangedEventHandler, TrySuspendCompletedHandler,
+    ZoomFactorChangedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -165,7 +173,7 @@ struct KaseApp {
     last_chrome_rect: (i32, i32, u32, u32),
     overlay_window: Option<Window>,
     overlay_webview: Option<WebView>,
-    overlay_mode: u8, // 0 = nascosto, 1 = toast, 2 = permessi, 3 = suggerimenti URL
+    overlay_mode: u8, // 0 = nascosto, 1 = toast, 2 = permessi, 3 = suggerimenti URL, 4 = status bar link
     overlay_perm_seq: Option<u64>,
     overlay_perm_got_focus: bool,
     overlay_mode_atomic: Arc<AtomicU8>,
@@ -176,6 +184,7 @@ struct KaseApp {
     overlay_size: (u32, u32),
     overlay_anchor: Option<(i32, i32, u32)>,
     overlay_tone: String,
+    overlay_theme_dirty: bool,
     overlay_shown_at: Instant,
     tabs: HashMap<u64, TabView>,
     active_tab: u64,
@@ -187,6 +196,7 @@ struct KaseApp {
     occluded: bool,
     last_sent_occluded: bool,
     last_sent_focused: bool,
+    last_nav_action: Instant,
     fullscreen_tab: Option<u64>,
     #[cfg(not(target_os = "windows"))]
     was_maximized_before_fs: bool,
@@ -212,7 +222,10 @@ struct KaseApp {
     perm_seq: Arc<AtomicU64>,
     dl_seq: Arc<AtomicU64>,
     downloads: Arc<Mutex<Vec<DownloadItem>>>,
-    fav_mem: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
+    fav_cache: Arc<favicon_cache::FaviconCache>,
+    volatile_history: Arc<AtomicBool>,
+    shutting_down: Arc<AtomicBool>,
+    shutdown_session_buf: Arc<Mutex<Vec<String>>>,
     custom_bg_mem: Arc<Mutex<Option<Vec<u8>>>>,
     ui_ready: bool,
     window_shown: bool,
@@ -230,7 +243,10 @@ impl KaseApp {
 
         let ui_dir = exe_dir.join("ui");
 
-        let data_root = local_data_dir().join("KASE.Web");
+        let data_root = std::env::var_os("KASE_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| local_data_dir().join("KASE.Web"));
         let extensions_dir = data_root.join("Extensions");
         let _ = fs::create_dir_all(&data_root);
         let _ = fs::create_dir_all(&extensions_dir);
@@ -291,6 +307,7 @@ impl KaseApp {
             overlay_size: (380, 68),
             overlay_anchor: None,
             overlay_tone: "moon".to_string(),
+            overlay_theme_dirty: false,
             overlay_shown_at: Instant::now(),
             tabs: HashMap::new(),
             active_tab: 0,
@@ -302,6 +319,9 @@ impl KaseApp {
             occluded: false,
             last_sent_occluded: false,
             last_sent_focused: true,
+            last_nav_action: Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
             fullscreen_tab: None,
             #[cfg(not(target_os = "windows"))]
             was_maximized_before_fs: false,
@@ -322,18 +342,29 @@ impl KaseApp {
             normal_ctx: Some(WebContext::new(Some(data_root.join("Main")))),
             compat_ctx: Some(WebContext::new(Some(data_root.join("CompatTcp")))),
             extensions_dir,
-            data_root,
+            data_root: data_root.clone(),
             proxy,
             perm_seq: Arc::new(AtomicU64::new(1)),
             dl_seq: Arc::new(AtomicU64::new(1)),
             downloads: Arc::new(Mutex::new(Vec::new())),
-            fav_mem: Arc::new(Mutex::new(HashMap::new())),
+            fav_cache: Arc::new(favicon_cache::FaviconCache::load(data_root)),
+            volatile_history: Arc::new(AtomicBool::new(false)),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            shutdown_session_buf: Arc::new(Mutex::new(Vec::new())),
             custom_bg_mem: Arc::new(Mutex::new(initial_custom_bg)),
             ui_ready: false,
             window_shown: false,
             saved_maximized: false,
             pending_launch_urls: initial_url.into_iter().collect(),
             verified_update: None,
+        }
+    }
+
+    fn base_bg_rgba(&self) -> (u8, u8, u8, u8) {
+        if self.app_config.oled_black {
+            (0, 0, 0, 255)
+        } else {
+            (9, 9, 11, 255)
         }
     }
 
@@ -401,6 +432,21 @@ impl KaseApp {
             } else {
                 return;
             }
+        } else if self.overlay_mode == 4 {
+            let min_w = (120.0 * scale).round() as i32;
+            let min_h = (28.0 * scale).round() as i32;
+            let max_w = ((main_size.width as i32 * 62) / 100)
+                .max(min_w)
+                .min((main_size.width as i32 - (24.0 * scale).round() as i32).max(min_w));
+            let max_h = (44.0 * scale).round() as i32;
+            let w = ((self.overlay_size.0 as f64) * scale).round() as i32;
+            let h = ((self.overlay_size.1 as f64) * scale).round() as i32;
+            let w = w.clamp(min_w, max_w);
+            let h = h.clamp(min_h, max_h);
+            let x = main_pos.x + (8.0 * scale).round() as i32;
+            let y = (main_pos.y + main_size.height as i32 - h - (4.0 * scale).round() as i32)
+                .max(main_pos.y);
+            (x, y, w, h)
         } else {
             let min_w = (180.0 * scale).round() as i32;
             let min_h = (52.0 * scale).round() as i32;
@@ -438,6 +484,13 @@ impl KaseApp {
                 }
             }
             self.overlay_suspended = false;
+        }
+        if self.overlay_theme_dirty && self.overlay_ready {
+            self.overlay_theme_dirty = false;
+            let tone = self.overlay_tone.clone();
+            let oled = self.app_config.oled_black;
+            self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
+            self.send_overlay_json(json!({ "op": "oled", "oled": oled }));
         }
     }
 
@@ -505,6 +558,60 @@ impl KaseApp {
         }
     }
 
+    fn show_overlay_status(&mut self, text: &str) {
+        if self.overlay_mode == 1
+            || self.overlay_mode == 2
+            || self.overlay_mode == 3
+            || self.panel_visible
+            || self.panel_pending_seq.is_some()
+            || self.hintbox_open
+            || self.fullscreen_tab.is_some()
+        {
+            return;
+        }
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            if self.overlay_mode == 4 {
+                self.hide_overlay();
+            }
+            return;
+        }
+        let Some(main_w) = &self.window else {
+            return;
+        };
+        let sz = main_w.inner_size();
+        let scale = main_w.scale_factor();
+        if sz.width < 320 || sz.height < 240 || self.occluded || !self.last_sent_focused {
+            return;
+        }
+        self.ensure_overlay_resumed();
+        let was_status = self.overlay_mode == 4;
+        self.overlay_mode = 4;
+        self.overlay_perm_seq = None;
+        self.overlay_perm_got_focus = false;
+        self.overlay_anchor = None;
+        self.overlay_mode_atomic.store(4, Ordering::Relaxed);
+        let clipped: String = trimmed.chars().take(240).collect();
+        let max_est = ((sz.width as f64 / scale) * 0.60).round() as u32;
+        let est_w = (clipped.chars().count() as u32 * 7 + 34)
+            .clamp(120, max_est.max(180));
+        self.overlay_size = (est_w, 34);
+        if !was_status {
+            if let Some(ov_w) = &self.overlay_window {
+                configure_overlay_exstyle(ov_w, true, true);
+            }
+            if self.overlay_ready {
+                self.position_overlay(true);
+            }
+        } else if self.overlay_ready {
+            self.position_overlay(false);
+        }
+        self.send_overlay_json(json!({
+            "op": "status",
+            "text": clipped
+        }));
+    }
+
     fn show_overlay_toast(&mut self, text: &str) {
         // La pillola permessi e i suggerimenti URL attivi non vengono sovrascritti dai Toast.
         if self.overlay_mode == 2 || self.overlay_mode == 3 {
@@ -518,6 +625,7 @@ impl KaseApp {
             return;
         }
         self.ensure_overlay_resumed();
+        let was_other = self.overlay_mode != 0 && self.overlay_mode != 1;
         self.overlay_mode = 1;
         self.overlay_perm_seq = None;
         self.overlay_perm_got_focus = false;
@@ -529,13 +637,21 @@ impl KaseApp {
         if let Some(ov_w) = &self.overlay_window {
             configure_overlay_exstyle(ov_w, true, true);
         }
-        if self.overlay_ready {
-            self.position_overlay(true);
-        }
-        self.send_overlay_json(json!({
+        let msg = json!({
             "op": "toast",
             "text": text
-        }));
+        });
+        if was_other {
+            self.send_overlay_json(msg);
+            if self.overlay_ready {
+                self.position_overlay(true);
+            }
+        } else {
+            if self.overlay_ready {
+                self.position_overlay(true);
+            }
+            self.send_overlay_json(msg);
+        }
     }
 
     fn show_overlay_suggest(&mut self, left: i32, top: i32, width: u32, payload: Value) {
@@ -551,6 +667,7 @@ impl KaseApp {
         }
         self.ensure_overlay_resumed();
         let was_suggest = self.overlay_mode == 3;
+        let was_other = self.overlay_mode != 0 && !was_suggest;
         let new_anchor = Some((left, top, width));
         let anchor_changed = self.overlay_anchor != new_anchor;
         self.overlay_mode = 3;
@@ -559,7 +676,8 @@ impl KaseApp {
         self.overlay_mode_atomic.store(3, Ordering::Relaxed);
         self.overlay_anchor = new_anchor;
         self.overlay_shown_at = Instant::now();
-        if !was_suggest {
+        if was_other {
+            self.send_overlay_json(payload);
             self.overlay_size = (width.max(240) + 28, 220);
             if let Some(ov_w) = &self.overlay_window {
                 configure_overlay_exstyle(ov_w, true, false);
@@ -567,10 +685,21 @@ impl KaseApp {
             if self.overlay_ready {
                 self.position_overlay(true);
             }
-        } else if anchor_changed && self.overlay_ready {
-            self.position_overlay(false);
+        } else if !was_suggest {
+            self.overlay_size = (width.max(240) + 28, 220);
+            if let Some(ov_w) = &self.overlay_window {
+                configure_overlay_exstyle(ov_w, true, false);
+            }
+            if self.overlay_ready {
+                self.position_overlay(true);
+            }
+            self.send_overlay_json(payload);
+        } else {
+            if anchor_changed && self.overlay_ready {
+                self.position_overlay(false);
+            }
+            self.send_overlay_json(payload);
         }
-        self.send_overlay_json(payload);
     }
 
     fn show_overlay_perm(&mut self, payload: Value) {
@@ -635,7 +764,9 @@ impl KaseApp {
                     self.ensure_overlay_resumed();
                 }
                 let tone = self.overlay_tone.clone();
+                let oled = self.app_config.oled_black;
                 self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
+                self.send_overlay_json(json!({ "op": "oled", "oled": oled }));
                 if let Some(pending) = self.overlay_pending.take() {
                     self.send_overlay_json(pending);
                 }
@@ -655,8 +786,16 @@ impl KaseApp {
                 if self.overlay_mode != 0 {
                     let w = v.get("w").and_then(|x| x.as_u64()).unwrap_or(320) as u32;
                     let h = v.get("h").and_then(|x| x.as_u64()).unwrap_or(68) as u32;
-                    let max_h = if self.overlay_mode == 3 { 520 } else { 160 };
-                    let next = (w.clamp(160, 1100), h.clamp(52, max_h));
+                    let max_h = if self.overlay_mode == 3 {
+                        520
+                    } else if self.overlay_mode == 4 {
+                        44
+                    } else {
+                        160
+                    };
+                    let min_w = if self.overlay_mode == 4 { 120 } else { 160 };
+                    let min_h = if self.overlay_mode == 4 { 28 } else { 52 };
+                    let next = (w.clamp(min_w, 1100), h.clamp(min_h, max_h));
                     if next != self.overlay_size {
                         self.overlay_size = next;
                         self.position_overlay(false);
@@ -856,6 +995,9 @@ impl KaseApp {
         if hidden_win {
             if self.overlay_mode == 2 {
                 self.dismiss_overlay_perm(false);
+            } else if self.overlay_mode == 3 {
+                self.hide_overlay();
+                self.send_json(json!({ "op": "overlay-suggest-close" }));
             } else if self.overlay_mode != 0 {
                 self.hide_overlay();
             }
@@ -910,6 +1052,8 @@ impl KaseApp {
                 if self.overlay_mode == 3 {
                     self.hide_overlay();
                     self.send_json(json!({ "op": "overlay-suggest-close" }));
+                } else if self.overlay_mode == 4 {
+                    self.hide_overlay();
                 }
             } else if !self.last_sent_occluded {
                 self.cancel_memory_trim();
@@ -974,6 +1118,8 @@ impl KaseApp {
             } else if self.overlay_mode == 3 {
                 self.hide_overlay();
                 self.send_json(json!({ "op": "overlay-suggest-close" }));
+            } else if self.overlay_mode == 4 {
+                self.hide_overlay();
             }
         }
         if prev_id != 0 && prev_id != id {
@@ -1093,7 +1239,14 @@ impl KaseApp {
         }
     }
 
-    fn open_or_navigate_tab(&mut self, id: u64, url: String, private: bool, compat_tcp: bool) {
+    fn open_or_navigate_tab(
+        &mut self,
+        id: u64,
+        url: String,
+        private: bool,
+        compat_tcp: bool,
+        background: bool,
+    ) {
         if !Self::is_allowed_web_url(&url) {
             self.send_json(json!({ "op": "error", "id": id }));
             return;
@@ -1123,7 +1276,9 @@ impl KaseApp {
         }
 
         if self.tabs.contains_key(&id) {
-            self.activate_tab(id);
+            if !background {
+                self.activate_tab(id);
+            }
             self.shield.set_tab_url(id, &url);
             if let Some(existing) = self.tabs.get_mut(&id) {
                 if extract_origin(&existing.url) != extract_origin(&url) {
@@ -1151,13 +1306,13 @@ impl KaseApp {
         let only_https_popup = self.only_https.clone();
         let protect_popup = self.protection_level.clone();
         let protect_dl = self.protection_level.clone();
-        let shield_nav = self.shield.clone();
         let shield_popup = self.shield.clone();
         let dl_seq = self.dl_seq.clone();
         let downloads_start = self.downloads.clone();
         let downloads_done = self.downloads.clone();
         let dl_scope = if private || compat_tcp { id } else { 0 };
         let initial_url = url.clone();
+        let bg_rgba = self.base_bg_rgba();
 
         let Some(window) = self.window.as_ref() else {
             return;
@@ -1193,9 +1348,11 @@ impl KaseApp {
         let load_ext_now = enable_ext && !self.extensions_loaded && self.extensions_dir.is_dir();
         let ext_dir = self.extensions_dir.clone();
 
+        let shield_nav = self.shield.clone();
         builder = builder
             .with_bounds(bounds)
-            .with_background_color((9, 9, 11, 255))
+            .with_visible(!background)
+            .with_background_color(bg_rgba)
             .with_additional_browser_args(browser_args)
             .with_browser_extensions_enabled(enable_ext)
             .with_devtools(true)
@@ -1234,14 +1391,6 @@ impl KaseApp {
                         "id": id,
                         "tabCount": tab_c,
                         "total": tot_c
-                    })));
-                    return false;
-                }
-                if let Some(clean_url) = shield_nav.strip_url_if_enabled(&target) {
-                    let _ = proxy_nav.send_event(IpcEvent::Internal(json!({
-                        "op": "__nav_clean",
-                        "id": id,
-                        "url": clean_url
                     })));
                     return false;
                 }
@@ -1303,7 +1452,7 @@ impl KaseApp {
                     })));
                     return false;
                 }
-                let mut target_dir = downloads_dir();
+                let target_dir = downloads_dir();
                 let _ = fs::create_dir_all(&target_dir);
                 let filename = dest_path
                     .file_name()
@@ -1321,24 +1470,27 @@ impl KaseApp {
                             .to_string()
                     });
                 let safe_name = sanitize_filename(&filename);
-                target_dir.push(&safe_name);
-                *dest_path = target_dir.clone();
-
                 let dl_id = dl_seq.fetch_add(1, Ordering::Relaxed);
-                if let Ok(mut list) = downloads_start.lock() {
+                let chosen = if let Ok(mut list) = downloads_start.lock() {
+                    let (path, unique_name) = unique_download_path(&target_dir, &safe_name, &list);
                     list.push(DownloadItem {
                         id: dl_id,
                         scope: dl_scope,
                         state: 0,
                         got: 0,
                         total: 0,
-                        path: target_dir,
-                        name: safe_name,
+                        path: path.clone(),
+                        name: unique_name,
                     });
                     if list.len() > 96 {
                         list.remove(0);
                     }
-                }
+                    path
+                } else {
+                    let (path, _) = unique_download_path(&target_dir, &safe_name, &[]);
+                    path
+                };
+                *dest_path = chosen;
                 let _ = proxy_dl_start.send_event(IpcEvent::Internal(json!({
                     "op": "__dl_started"
                 })));
@@ -1388,9 +1540,10 @@ impl KaseApp {
                     .normal_env
                     .clone()
                     .or_else(|| Some(webview.environment()));
+                let is_incognito = private || compat_tcp;
                 shield::attach_tab_shield(
                     id,
-                    private,
+                    is_incognito,
                     &webview.webview(),
                     env_for_shield,
                     self.shield.clone(),
@@ -1406,13 +1559,18 @@ impl KaseApp {
                 );
                 attach_webview2_handlers(
                     id,
+                    is_incognito,
                     &webview,
                     self.proxy.clone(),
                     self.only_https.clone(),
                     self.protection_level.clone(),
                     self.perm_seq.clone(),
                     self.overlay_mode_atomic.clone(),
+                    self.shield.clone(),
                 );
+                if background {
+                    let _ = webview.set_visible(false);
+                }
                 self.tabs.insert(
                     id,
                     TabView {
@@ -1425,7 +1583,7 @@ impl KaseApp {
                         zoom: 1.0,
                         muted: false,
                         busy: true,
-                        visible: true,
+                        visible: !background,
                         can_back: false,
                         can_next: false,
                         dirty_bounds: false,
@@ -1437,7 +1595,9 @@ impl KaseApp {
                         shield_script_id,
                     },
                 );
-                self.activate_tab(id);
+                if !background {
+                    self.activate_tab(id);
+                }
                 self.send_tab_state(id, 0, true);
                 self.send_shield_stats(id);
             }
@@ -1671,8 +1831,53 @@ impl KaseApp {
     }
 
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.shutting_down.store(true, Ordering::Relaxed);
+        let is_volatile = self.volatile_history.load(Ordering::Relaxed);
+        if !is_volatile {
+            for (&tid, tab) in &self.tabs {
+                if !tab.private {
+                    let wv: ICoreWebView2 = tab.webview.webview();
+                    request_tab_favicon(
+                        tid,
+                        false,
+                        &wv,
+                        self.proxy.clone(),
+                        Some(self.fav_cache.clone()),
+                    );
+                }
+            }
+        }
+        let mut browser_pid: u32 = 0;
+        if let Some(chrome) = &self.chrome {
+            unsafe {
+                let _ = chrome.webview().BrowserProcessId(&mut browser_pid);
+            }
+            let _ = chrome.evaluate_script(
+                "window.__kaseFlushSession && window.__kaseFlushSession(false);",
+            );
+            win_util::pump_win32_messages();
+            std::thread::sleep(Duration::from_millis(60));
+            win_util::pump_win32_messages();
+        } else if !is_volatile {
+            win_util::pump_win32_messages();
+            std::thread::sleep(Duration::from_millis(40));
+            win_util::pump_win32_messages();
+        }
+        let flushed_sessions: Vec<String> = self
+            .shutdown_session_buf
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        for raw in flushed_sessions {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                apply_session_save(&self.data_root, is_volatile, &v);
+            }
+        }
         self.app_config.shield_total_blocked = self.shield.total_blocked();
         let _ = config::save_config(&self.data_root, &self.app_config);
+        if !is_volatile {
+            self.fav_cache.flush_now();
+        }
         if let Some(w) = &self.window {
             let maximized = w.is_maximized();
             let (x, y, width, height) = if let Some(r) = self.last_normal_rect {
@@ -1702,7 +1907,13 @@ impl KaseApp {
         self.normal_ctx = None;
         self.wipe_temp_profiles();
         self.window = None;
-        std::thread::sleep(Duration::from_millis(150));
+        if browser_pid != 0 {
+            let _ = win_util::wait_pid_exit_with_pump(browser_pid, 1500);
+        } else {
+            win_util::pump_win32_messages();
+            std::thread::sleep(Duration::from_millis(150));
+            win_util::pump_win32_messages();
+        }
         self.clean_temp_caches_on_exit();
         event_loop.exit();
     }
@@ -1852,21 +2063,63 @@ impl KaseApp {
             "go" | "private" | "compat" => {
                 let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
                 let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                let bg = v.get("bg").and_then(|x| x.as_bool()).unwrap_or(false);
                 if id > 0 && !url.is_empty() {
-                    self.open_or_navigate_tab(id, url.to_string(), cmd == "private", cmd == "compat");
+                    self.open_or_navigate_tab(
+                        id,
+                        url.to_string(),
+                        cmd == "private",
+                        cmd == "compat",
+                        bg,
+                    );
                 }
             }
             "activate" | "show" => {
                 let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
                 self.activate_tab(id);
+                if id > 0 && !self.volatile_history.load(Ordering::Relaxed) {
+                    if let Some(tab) = self.tabs.get(&id) {
+                        if !tab.private {
+                            let wv: ICoreWebView2 = tab.webview.webview();
+                            request_tab_favicon(
+                                id,
+                                false,
+                                &wv,
+                                self.proxy.clone(),
+                                Some(self.fav_cache.clone()),
+                            );
+                        }
+                    }
+                }
             }
             "close" => {
                 let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if !self.volatile_history.load(Ordering::Relaxed) {
+                    if let Some(tab) = self.tabs.get(&id) {
+                        if !tab.private {
+                            let wv: ICoreWebView2 = tab.webview.webview();
+                            request_tab_favicon(
+                                id,
+                                false,
+                                &wv,
+                                self.proxy.clone(),
+                                Some(self.fav_cache.clone()),
+                            );
+                        }
+                    }
+                }
                 if self.fullscreen_tab == Some(id) {
                     self.exit_fullscreen_if_active();
                 }
-                if self.active_tab == id && self.overlay_mode == 2 {
-                    self.dismiss_overlay_perm(false);
+                if self.active_tab == id {
+                    if self.overlay_mode == 2 {
+                        self.dismiss_overlay_perm(false);
+                    } else if self.overlay_mode == 3 {
+                        self.hide_overlay();
+                        self.send_json(json!({ "op": "overlay-suggest-close" }));
+                    } else if self.overlay_mode == 4 {
+                        self.hide_overlay();
+                    }
                 }
                 drain_pending_perms(Some(id));
                 self.tabs.remove(&id);
@@ -1884,8 +2137,15 @@ impl KaseApp {
                     if self.fullscreen_tab == Some(id) {
                         self.exit_fullscreen_if_active();
                     }
-                    if self.active_tab == id && self.overlay_mode == 2 {
-                        self.dismiss_overlay_perm(false);
+                    if self.active_tab == id {
+                        if self.overlay_mode == 2 {
+                            self.dismiss_overlay_perm(false);
+                        } else if self.overlay_mode == 3 {
+                            self.hide_overlay();
+                            self.send_json(json!({ "op": "overlay-suggest-close" }));
+                        } else if self.overlay_mode == 4 {
+                            self.hide_overlay();
+                        }
                     }
                     drain_pending_perms(Some(id));
                     self.tabs.remove(&id);
@@ -1916,6 +2176,49 @@ impl KaseApp {
                     "fps": fps,
                     "discardMins": self.app_config.discard_mins
                 }));
+            }
+            "config-oled" => {
+                let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+                self.app_config.oled_black = enabled;
+                let _ = config::save_config(&self.data_root, &self.app_config);
+                #[cfg(target_os = "windows")]
+                if let Some(w) = &self.window {
+                    if let Some(raw) = get_window_hwnd(w) {
+                        win_util::set_oled_black(raw as *mut core::ffi::c_void, enabled);
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                win_util::set_oled_black_flag(enabled);
+                let rgba = self.base_bg_rgba();
+                if let Some(chrome) = &self.chrome {
+                    apply_webview_bg_color(chrome, rgba);
+                }
+                for tab in self.tabs.values() {
+                    apply_webview_bg_color(&tab.webview, rgba);
+                }
+                if self.overlay_ready {
+                    if self.overlay_suspended {
+                        self.overlay_theme_dirty = true;
+                    } else {
+                        self.send_overlay_json(json!({ "op": "oled", "oled": enabled }));
+                    }
+                }
+            }
+            "volatile-history" => {
+                let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+                self.volatile_history.store(enabled, Ordering::Relaxed);
+                if enabled {
+                    delete_session_file(&self.data_root);
+                    self.fav_cache.clear();
+                    let _ = fs::remove_dir_all(self.data_root.join("Favicons"));
+                }
+            }
+            "session-save" => {
+                apply_session_save(
+                    &self.data_root,
+                    self.volatile_history.load(Ordering::Relaxed),
+                    &v,
+                );
             }
             "config-discard" => {
                 let raw_mins = v.get("mins").and_then(|x| x.as_u64()).unwrap_or(10) as u32;
@@ -2044,6 +2347,12 @@ impl KaseApp {
                 }
             }
             "back" => {
+                if v.get("fromMouse").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    if self.last_nav_action.elapsed() < Duration::from_millis(120) {
+                        return;
+                    }
+                    self.last_nav_action = Instant::now();
+                }
                 let raw_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
                 let target_id = if raw_id > 0 { raw_id } else { self.active_tab };
                 if let Some(tab) = self.tabs.get_mut(&target_id) {
@@ -2059,11 +2368,23 @@ impl KaseApp {
                 }
             }
             "next" => {
-                let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
-                if let Some(tab) = self.tabs.get_mut(&id) {
+                if v.get("fromMouse").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    if self.last_nav_action.elapsed() < Duration::from_millis(120) {
+                        return;
+                    }
+                    self.last_nav_action = Instant::now();
+                }
+                let raw_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                let target_id = if raw_id > 0 { raw_id } else { self.active_tab };
+                if let Some(tab) = self.tabs.get_mut(&target_id) {
                     Self::resume_tab_if_needed(tab);
                     unsafe {
-                        let _ = tab.webview.webview().GoForward();
+                        let mut can_next = windows::core::BOOL(0);
+                        if tab.webview.webview().CanGoForward(&mut can_next).is_ok()
+                            && can_next.as_bool()
+                        {
+                            let _ = tab.webview.webview().GoForward();
+                        }
                     }
                 }
             }
@@ -2130,7 +2451,7 @@ impl KaseApp {
                 }
                 if self.overlay_mode == 2 {
                     self.dismiss_overlay_perm(false);
-                } else if self.overlay_mode == 3 {
+                } else if self.overlay_mode == 3 || self.overlay_mode == 4 {
                     self.hide_overlay();
                 }
                 if self.panel_visible {
@@ -2254,6 +2575,7 @@ impl KaseApp {
                 self.apply_scripts_all();
             }
             "clear" => {
+                delete_session_file(&self.data_root);
                 self.exit_fullscreen_if_active();
                 self.hide_overlay();
                 drain_pending_perms(None);
@@ -2265,10 +2587,7 @@ impl KaseApp {
                 }
                 self.tabs.clear();
                 self.active_tab = 0;
-                self.fav_mem
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clear();
+                self.fav_cache.clear();
                 self.compat_ctx = None;
 
                 let data_root = self.data_root.clone();
@@ -2442,6 +2761,7 @@ impl KaseApp {
                     || (kind == "perm" && self.overlay_mode == 2)
                     || (kind == "toast" && self.overlay_mode == 1)
                     || (kind == "suggest" && self.overlay_mode == 3)
+                    || (kind == "status" && self.overlay_mode == 4)
                 {
                     self.hide_overlay();
                 }
@@ -2451,7 +2771,11 @@ impl KaseApp {
                 if matches!(tone, "moon" | "ice" | "iris" | "rose") {
                     self.overlay_tone = tone.to_string();
                     if self.overlay_ready {
-                        self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
+                        if self.overlay_suspended {
+                            self.overlay_theme_dirty = true;
+                        } else {
+                            self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
+                        }
                     }
                 }
             }
@@ -2464,6 +2788,17 @@ impl KaseApp {
                         .unwrap_or_else(|| text.to_string());
                     let _ = copy_text_to_clipboard(&cleaned);
                 }
+            }
+            "clipboard-read" => {
+                let req = v.get("req").and_then(|x| x.as_str()).unwrap_or("");
+                let req_clean: String = req.chars().take(64).collect();
+                let text = read_text_from_clipboard();
+                let text_clean: String = text.chars().take(8192).collect();
+                self.send_json(json!({
+                    "op": "clipboard-text",
+                    "req": req_clean,
+                    "text": text_clean
+                }));
             }
             "custom-bg-set" => {
                 let raw = v.get("data").and_then(|x| x.as_str()).unwrap_or("");
@@ -2781,6 +3116,7 @@ impl KaseApp {
                 let (default_state, is_default) = default_browser_state();
                 let shield_snap = self.shield.snapshot();
                 let shield_total = self.shield.total_blocked();
+                let session_file = load_session_file(&self.data_root);
                 self.send_json(json!({
                     "op": "app-version",
                     "version": updater::CURRENT_VERSION,
@@ -2792,9 +3128,11 @@ impl KaseApp {
                         "fps": self.app_config.fps,
                         "discardMins": self.app_config.discard_mins,
                         "sleepMins": self.app_config.sleep_mins,
-                        "sleepExceptions": self.app_config.sleep_exceptions
+                        "sleepExceptions": self.app_config.sleep_exceptions,
+                        "oledBlack": self.app_config.oled_black
                     },
-                    "shield": shield_snap.to_json(shield_total)
+                    "shield": shield_snap.to_json(shield_total),
+                    "sessionFile": session_file
                 }));
                 let pending: Vec<String> = self.pending_launch_urls.drain(..).collect();
                 for u in pending {
@@ -3105,6 +3443,15 @@ impl KaseApp {
                 }
             }
             "__update_apply_exit" => {
+                self.shutting_down.store(true, Ordering::Relaxed);
+                if let Some(chrome) = &self.chrome {
+                    let _ = chrome.evaluate_script(
+                        "window.__kaseFlushSession && window.__kaseFlushSession(true);",
+                    );
+                }
+                win_util::pump_win32_messages();
+                std::thread::sleep(Duration::from_millis(80));
+                win_util::pump_win32_messages();
                 self.shutdown(event_loop);
             }
             "__clear_done" => {
@@ -3139,6 +3486,42 @@ impl KaseApp {
                     }
                     self.send_tab_state(id, 0, true);
                 }
+            }
+            "__favicon_ready" => {
+                let is_private = v.get("private").and_then(|x| x.as_bool()).unwrap_or(false);
+                let Some(host) = v
+                    .get("host")
+                    .and_then(|x| x.as_str())
+                    .map(favicon_cache::normalize_host)
+                else {
+                    return;
+                };
+                if !favicon_cache::is_safe_host(&host) {
+                    return;
+                }
+                let Some(data_b64) = v.get("data").and_then(|x| x.as_str()) else {
+                    return;
+                };
+                let max_b64 = (favicon_cache::MAX_FAVICON_BYTES / 3 + 2) * 4;
+                if data_b64.len() > max_b64 {
+                    return;
+                }
+                let Some(bytes) = decode_base64(data_b64) else {
+                    return;
+                };
+                let Some((mime, _ext)) = favicon_cache::detect_safe_raster(&bytes) else {
+                    return;
+                };
+                if !is_private && !self.volatile_history.load(Ordering::Relaxed) {
+                    let _ = self.fav_cache.put(&host, bytes);
+                }
+                self.send_json(json!({
+                    "op": "tab-favicon",
+                    "id": id,
+                    "host": host,
+                    "dataUrl": format!("data:{mime};base64,{data_b64}"),
+                    "private": is_private
+                }));
             }
             "__shield_block" => {
                 let count = v.get("tabCount").and_then(|x| x.as_u64()).unwrap_or_else(|| self.shield.tab_blocked(id));
@@ -3311,7 +3694,7 @@ impl KaseApp {
                     } else if self.overlay_mode == 3 {
                         self.hide_overlay();
                         self.send_json(json!({ "op": "overlay-suggest-close" }));
-                    } else if self.overlay_mode == 1 {
+                    } else if self.overlay_mode == 1 || self.overlay_mode == 4 {
                         self.hide_overlay();
                     }
                     if let Some(w) = &self.window {
@@ -3331,6 +3714,50 @@ impl KaseApp {
                     self.update_layout(true);
                 } else if !on && self.fullscreen_tab == Some(id) {
                     self.exit_fullscreen_if_active();
+                }
+            }
+            "__mouse_nav" => {
+                if self.last_nav_action.elapsed() < Duration::from_millis(120) {
+                    return;
+                }
+                self.last_nav_action = Instant::now();
+                let dir = v.get("dir").and_then(|x| x.as_u64()).unwrap_or(0);
+                if self.active_tab > 0 && !self.panel_visible && self.overlay_mode == 0 {
+                    if let Some(tab) = self.tabs.get_mut(&self.active_tab) {
+                        unsafe {
+                            if dir == 1 {
+                                let mut can_back = windows::core::BOOL(0);
+                                if tab.webview.webview().CanGoBack(&mut can_back).is_ok()
+                                    && can_back.as_bool()
+                                {
+                                    Self::resume_tab_if_needed(tab);
+                                    let _ = tab.webview.webview().GoBack();
+                                }
+                            } else if dir == 2 {
+                                let mut can_next = windows::core::BOOL(0);
+                                if tab.webview.webview().CanGoForward(&mut can_next).is_ok()
+                                    && can_next.as_bool()
+                                {
+                                    Self::resume_tab_if_needed(tab);
+                                    let _ = tab.webview.webview().GoForward();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "__tab_audio" => {
+                let playing = v.get("playing").and_then(|x| x.as_bool()).unwrap_or(false);
+                self.send_json(json!({
+                    "op": "tab-audio",
+                    "id": id,
+                    "playing": playing
+                }));
+            }
+            "__tab_status" => {
+                if self.active_tab == id && self.fullscreen_tab.is_none() {
+                    let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                    self.show_overlay_status(text);
                 }
             }
             "__check_fg" => {
@@ -3475,22 +3902,31 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
             self.last_normal_rect = Some((st.x, st.y, st.width, st.height));
         }
 
+        win_util::set_oled_black_flag(self.app_config.oled_black);
         apply_native_win11_frame(&window);
+        let proxy_appcmd = self.proxy.clone();
+        win_util::set_appcommand_handler(move |dir| {
+            let _ = proxy_appcmd.send_event(IpcEvent::Internal(json!({
+                "op": "__mouse_nav",
+                "dir": dir
+            })));
+        });
 
         let ui_dir = self.ui_dir.clone();
         let canon_ui = fs::canonicalize(&ui_dir)
             .map(strip_verbatim_prefix)
             .unwrap_or_else(|_| strip_verbatim_prefix(ui_dir.clone()));
         let canon_ui_ov = canon_ui.clone();
-        let fav_dir = self.data_root.join("Favicons");
-        let _ = fs::create_dir_all(&fav_dir);
-        let fav_limiter = Arc::new((Mutex::new(0usize), Condvar::new()));
-        let fav_mem = self.fav_mem.clone();
+        let fav_cache_proto = self.fav_cache.clone();
+        let volatile_proto = self.volatile_history.clone();
         let custom_bg_proto = self.custom_bg_mem.clone();
         let tab_preview_proto = self.tab_preview_mem.clone();
         let proxy = self.proxy.clone();
         let proxy_key = self.proxy.clone();
+        let shutting_down_ipc = self.shutting_down.clone();
+        let shutdown_session_buf_ipc = self.shutdown_session_buf.clone();
         let size = window.inner_size();
+        let bg_rgba = self.base_bg_rgba();
 
         let proxy_chrome_crash = self.proxy.clone();
         let proxy_chrome_fg = self.proxy.clone();
@@ -3505,7 +3941,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 position: LogicalPosition::new(0.0, 0.0).into(),
                 size: PhysicalSize::new(size.width, size.height).into(),
             })
-            .with_background_color((9, 9, 11, 255))
+            .with_background_color(bg_rgba)
             .with_additional_browser_args(&chrome_args)
             .with_browser_extensions_enabled(true)
             .with_browser_accelerator_keys(false);
@@ -3575,6 +4011,16 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                     return;
                 }
                 if raw_path == "/favicon" {
+                    if volatile_proto.load(Ordering::Relaxed) {
+                        if let Ok(resp) = Response::builder()
+                            .status(404)
+                            .header("Cache-Control", "no-store")
+                            .body(Cow::Owned(Vec::new()))
+                        {
+                            responder.respond(resp);
+                        }
+                        return;
+                    }
                     let host = req
                         .uri()
                         .query()
@@ -3582,119 +4028,33 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                             q.split('&').find_map(|kv| kv.strip_prefix("host="))
                         })
                         .map(percent_decode)
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    if !is_safe_host(&host) {
+                        .map(|s| favicon_cache::normalize_host(&s))
+                        .unwrap_or_default();
+                    if !favicon_cache::is_safe_host(&host) {
                         if let Ok(resp) = Response::builder().status(400).body(Cow::Owned(Vec::new())) {
                             responder.respond(resp);
                         }
                         return;
                     }
-                    // Cache in RAM (0 I/O disco su hit + negative-cache su 404 per non rispawnare curl.exe).
-                    let cached_opt = {
-                        let mem = fav_mem.lock().unwrap_or_else(|e| e.into_inner());
-                        mem.get(&host).cloned()
-                    };
-                    if let Some(cached) = cached_opt {
-                        match cached {
-                            Some(bytes) => {
-                                if let Ok(resp) = Response::builder()
-                                    .status(200)
-                                    .header("Content-Type", "image/png")
-                                    .header("Cache-Control", "public, max-age=604800")
-                                    .body(Cow::Owned(bytes))
-                                {
-                                    responder.respond(resp);
-                                }
-                            }
-                            None => {
-                                if let Ok(resp) = Response::builder()
-                                    .status(404)
-                                    .header("Cache-Control", "public, max-age=3600")
-                                    .body(Cow::Owned(Vec::new()))
-                                {
-                                    responder.respond(resp);
-                                }
-                            }
+                    // Cache locale persistente (RAM + disco LRU). ZERO richieste di rete esterne.
+                    if let Some((bytes, mime)) = fav_cache_proto.get(&host) {
+                        if let Ok(resp) = Response::builder()
+                            .status(200)
+                            .header("Content-Type", mime)
+                            .header("Cache-Control", "no-cache")
+                            .body(Cow::Owned(bytes))
+                        {
+                            responder.respond(resp);
                         }
                         return;
                     }
-                    let cache_path = fav_dir.join(format!("{host}.png"));
-                    if let Ok(bytes) = fs::read(&cache_path) {
-                        if !bytes.is_empty() {
-                            {
-                                let mut mem = fav_mem.lock().unwrap_or_else(|e| e.into_inner());
-                                if mem.len() >= 512 {
-                                    mem.clear();
-                                }
-                                mem.insert(host.clone(), Some(bytes.clone()));
-                            }
-                            if let Ok(resp) = Response::builder()
-                                .status(200)
-                                .header("Content-Type", "image/png")
-                                .header("Cache-Control", "public, max-age=604800")
-                                .body(Cow::Owned(bytes))
-                            {
-                                responder.respond(resp);
-                            }
-                            return;
-                        }
+                    if let Ok(resp) = Response::builder()
+                        .status(404)
+                        .header("Cache-Control", "no-store")
+                        .body(Cow::Owned(Vec::new()))
+                    {
+                        responder.respond(resp);
                     }
-                    let limiter = fav_limiter.clone();
-                    let mem_bg = fav_mem.clone();
-                    std::thread::spawn(move || {
-                        struct SlotGuard(Arc<(Mutex<usize>, Condvar)>);
-                        impl Drop for SlotGuard {
-                            fn drop(&mut self) {
-                                let (lock, cvar) = &*self.0;
-                                let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-                                *active = active.saturating_sub(1);
-                                cvar.notify_one();
-                            }
-                        }
-                        {
-                            let (lock, cvar) = &*limiter;
-                            let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-                            while *active >= 6 {
-                                active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
-                            }
-                            *active += 1;
-                        }
-                        let _slot = SlotGuard(limiter.clone());
-
-                        let fetched = fetch_favicon_png(&host, &cache_path);
-                        drop(_slot);
-
-                        {
-                            let mut mem = mem_bg.lock().unwrap_or_else(|e| e.into_inner());
-                            if mem.len() >= 512 {
-                                mem.clear();
-                            }
-                            mem.insert(host, fetched.clone());
-                        }
-
-                        match fetched {
-                            Some(bytes) => {
-                                if let Ok(resp) = Response::builder()
-                                    .status(200)
-                                    .header("Content-Type", "image/png")
-                                    .header("Cache-Control", "public, max-age=604800")
-                                    .body(Cow::Owned(bytes))
-                                {
-                                    responder.respond(resp);
-                                }
-                            }
-                            None => {
-                                if let Ok(resp) = Response::builder()
-                                    .status(404)
-                                    .header("Cache-Control", "public, max-age=3600")
-                                    .body(Cow::Owned(Vec::new()))
-                                {
-                                    responder.respond(resp);
-                                }
-                            }
-                        }
-                    });
                     return;
                 }
 
@@ -3741,7 +4101,13 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 }
                 let body = req.body();
                 if body.len() <= MAX_IPC_BYTES {
-                    let _ = proxy.send_event(IpcEvent::FromUi(body.to_string()));
+                    if shutting_down_ipc.load(Ordering::Relaxed) && body.contains("\"session-save\"") {
+                        if let Ok(mut q) = shutdown_session_buf_ipc.lock() {
+                            q.push(body.to_string());
+                        }
+                    } else {
+                        let _ = proxy.send_event(IpcEvent::FromUi(body.to_string()));
+                    }
                 }
             })
             .with_url("kase://localhost/index.html")
@@ -4106,6 +4472,19 @@ fn tab_nav_state(webview: &WebView) -> (bool, bool) {
     }
 }
 
+fn apply_webview_bg_color(wv: &WebView, rgba: (u8, u8, u8, u8)) {
+    unsafe {
+        if let Ok(c2) = wv.controller().cast::<ICoreWebView2Controller2>() {
+            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                A: rgba.3,
+                R: rgba.0,
+                G: rgba.1,
+                B: rgba.2,
+            });
+        }
+    }
+}
+
 fn apply_script_setting(webview: &WebView, enabled: bool) -> bool {
     unsafe {
         webview
@@ -4210,18 +4589,131 @@ fn attach_accelerator_handler(
     }
 }
 
+fn emit_favicon_if_valid(
+    tab_id: u64,
+    is_private: bool,
+    host: &str,
+    bytes: Vec<u8>,
+    proxy: &EventLoopProxy<IpcEvent>,
+    direct_cache: &Option<Arc<favicon_cache::FaviconCache>>,
+) -> bool {
+    let Some((mime, _ext)) = favicon_cache::detect_safe_raster(&bytes) else {
+        return false;
+    };
+    if !is_private {
+        if let Some(cache) = direct_cache {
+            let _ = cache.put(host, bytes.clone());
+        }
+    }
+    let b64 = base64_encode(&bytes);
+    let _ = proxy.send_event(IpcEvent::Internal(json!({
+        "op": "__favicon_ready",
+        "id": tab_id,
+        "private": is_private,
+        "host": host,
+        "mime": mime,
+        "data": b64
+    })));
+    true
+}
+
+fn request_tab_favicon(
+    tab_id: u64,
+    is_private: bool,
+    wv: &ICoreWebView2,
+    proxy: EventLoopProxy<IpcEvent>,
+    direct_cache: Option<Arc<favicon_cache::FaviconCache>>,
+) {
+    let Ok(wv15) = wv.cast::<ICoreWebView2_15>() else {
+        return;
+    };
+    let host = unsafe {
+        let mut uri_ptr = windows::core::PWSTR::null();
+        if wv.Source(&mut uri_ptr).is_err() || uri_ptr.is_null() {
+            return;
+        }
+        let src = take_pwstr(uri_ptr);
+        if !src.starts_with("http://") && !src.starts_with("https://") {
+            return;
+        }
+        match shield::extract_host(&src) {
+            Some(h) => {
+                let norm = favicon_cache::normalize_host(&h);
+                if favicon_cache::is_safe_host(&norm) {
+                    norm
+                } else {
+                    return;
+                }
+            }
+            None => return,
+        }
+    };
+    let wv15_fb = wv15.clone();
+    let host_fb = host.clone();
+    let proxy_fb = proxy.clone();
+    let cache_fb = direct_cache.clone();
+    let handler = GetFaviconCompletedHandler::create(Box::new(move |hr, stream_opt| {
+        if hr.is_ok() {
+            if let Some(stream) = stream_opt {
+                if let Some(bytes) =
+                    win_util::read_com_istream_limited(&stream, favicon_cache::MAX_FAVICON_BYTES)
+                {
+                    if emit_favicon_if_valid(
+                        tab_id,
+                        is_private,
+                        &host,
+                        bytes,
+                        &proxy,
+                        &direct_cache,
+                    ) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        // Fallback JPEG per icone che non restituiscono uno stream PNG valido.
+        let h_fb = host_fb.clone();
+        let p_fb = proxy_fb.clone();
+        let c_fb = cache_fb.clone();
+        let fallback_handler = GetFaviconCompletedHandler::create(Box::new(move |hr2, s2_opt| {
+            if hr2.is_err() {
+                return Ok(());
+            }
+            let Some(s2) = s2_opt else {
+                return Ok(());
+            };
+            let Some(bytes2) =
+                win_util::read_com_istream_limited(&s2, favicon_cache::MAX_FAVICON_BYTES)
+            else {
+                return Ok(());
+            };
+            let _ = emit_favicon_if_valid(tab_id, is_private, &h_fb, bytes2, &p_fb, &c_fb);
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv15_fb.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_JPEG, &fallback_handler);
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = wv15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler);
+    }
+}
+
 fn attach_webview2_handlers(
     id: u64,
+    is_private: bool,
     webview: &WebView,
     proxy: EventLoopProxy<IpcEvent>,
     _only_https: Arc<AtomicBool>,
     protect: Arc<AtomicU8>,
     perm_seq: Arc<AtomicU64>,
     overlay_mode_atomic: Arc<AtomicU8>,
+    shield: Arc<shield::ShieldEngine>,
 ) {
     let wv = webview.webview();
     let ctrl = webview.controller();
-    attach_accelerator_handler(&ctrl, proxy.clone(), false, overlay_mode_atomic);
+    attach_accelerator_handler(&ctrl, proxy.clone(), false, overlay_mode_atomic.clone());
     context_menu::attach_tab_context_menu(&wv);
 
     let mut token = 0i64;
@@ -4285,9 +4777,144 @@ fn attach_webview2_handlers(
         let _ = wv.add_SourceChanged(&src_handler, &mut token);
     }
 
+    // NavigationStarting: strip tracking params solo su navigazioni GET (senza Content-Type/Content-Length).
+    let p_nav_start = proxy.clone();
+    let shield_nav_start = shield;
+    let ov_nav_start = overlay_mode_atomic;
+    let nav_start_handler =
+        NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            unsafe {
+                let mut cancelled = windows::core::BOOL(0);
+                if args.Cancel(&mut cancelled).is_ok() && cancelled.as_bool() {
+                    return Ok(());
+                }
+                if ov_nav_start.load(Ordering::Relaxed) == 4 {
+                    let _ = p_nav_start.send_event(IpcEvent::Internal(json!({
+                        "op": "__tab_status",
+                        "id": id,
+                        "text": ""
+                    })));
+                }
+                let mut uri_ptr = windows::core::PWSTR::null();
+                if args.Uri(&mut uri_ptr).is_err() || uri_ptr.is_null() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uri_ptr);
+                let low = uri.to_ascii_lowercase();
+                if !(low.starts_with("http://") || low.starts_with("https://")) {
+                    return Ok(());
+                }
+                let is_body_nav = args
+                    .RequestHeaders()
+                    .map(|headers| {
+                        let mut has_ct = windows::core::BOOL(0);
+                        let mut has_cl = windows::core::BOOL(0);
+                        let ct = HSTRING::from("Content-Type");
+                        let cl = HSTRING::from("Content-Length");
+                        let _ = headers.Contains(PCWSTR(ct.as_ptr()), &mut has_ct);
+                        let _ = headers.Contains(PCWSTR(cl.as_ptr()), &mut has_cl);
+                        has_ct.as_bool() || has_cl.as_bool()
+                    })
+                    .unwrap_or(false);
+                if is_body_nav {
+                    return Ok(());
+                }
+                if let Some(clean) = shield_nav_start.strip_url_for_tab(id, &uri) {
+                    if clean != uri {
+                        let _ = args.SetCancel(true);
+                        let _ = p_nav_start.send_event(IpcEvent::Internal(json!({
+                            "op": "__nav_clean",
+                            "id": id,
+                            "url": clean
+                        })));
+                    }
+                }
+            }
+            Ok(())
+        }));
+    unsafe {
+        let _ = wv.add_NavigationStarting(&nav_start_handler, &mut token);
+    }
+
+    // FaviconChanged (ICoreWebView2_15): estrazione nativa favicon senza fetch esterni.
+    if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
+        let p_fav = proxy.clone();
+        let fav_handler = FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
+            if let Some(w) = sender {
+                request_tab_favicon(id, is_private, &w, p_fav.clone(), None);
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv15.add_FaviconChanged(&fav_handler, &mut token);
+        }
+    }
+
+    // StatusBarTextChanged (ICoreWebView2_12): disabilita la barra nativa e usa la pillola click-through KASE.
+    unsafe {
+        if let Ok(settings) = wv.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+        }
+    }
+    if let Ok(wv12) = wv.cast::<ICoreWebView2_12>() {
+        let p_status = proxy.clone();
+        let status_handler = StatusBarTextChangedEventHandler::create(Box::new(move |sender, _args| {
+            if let Some(w) = sender {
+                if let Ok(w12) = w.cast::<ICoreWebView2_12>() {
+                    unsafe {
+                        let mut ptr = windows::core::PWSTR::null();
+                        let text = if w12.StatusBarText(&mut ptr).is_ok() && !ptr.is_null() {
+                            take_pwstr(ptr)
+                        } else {
+                            String::new()
+                        };
+                        let _ = p_status.send_event(IpcEvent::Internal(json!({
+                            "op": "__tab_status",
+                            "id": id,
+                            "text": text
+                        })));
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = wv12.add_StatusBarTextChanged(&status_handler, &mut token);
+        }
+    }
+
+    // IsDocumentPlayingAudioChanged (ICoreWebView2_8): indicatore audio live sulla scheda.
+    if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+        let p_audio = proxy.clone();
+        let audio_handler =
+            IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _args| {
+                if let Some(w) = sender {
+                    if let Ok(w8) = w.cast::<ICoreWebView2_8>() {
+                        unsafe {
+                            let mut playing = windows::core::BOOL(0);
+                            if w8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                                let _ = p_audio.send_event(IpcEvent::Internal(json!({
+                                    "op": "__tab_audio",
+                                    "id": id,
+                                    "playing": playing.as_bool()
+                                })));
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }));
+        unsafe {
+            let _ = wv8.add_IsDocumentPlayingAudioChanged(&audio_handler, &mut token);
+        }
+    }
+
     // NavigationCompleted (successo reale / errori TLS & rete; preserva pagine HTTP 4xx/5xx e Cloudflare)
     let p_done = proxy.clone();
-    let done_handler = NavigationCompletedEventHandler::create(Box::new(move |_sender, args| {
+    let done_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         if let Some(a) = args {
             unsafe {
                 let mut ok = windows::core::BOOL(0);
@@ -4298,13 +4925,19 @@ fn attach_webview2_handlers(
                 if let Ok(a2) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
                     let _ = a2.HttpStatusCode(&mut http_code);
                 }
+                let is_ok = ok.as_bool();
                 let _ = p_done.send_event(IpcEvent::Internal(json!({
                     "op": "__completed",
                     "id": id,
-                    "ok": ok.as_bool(),
+                    "ok": is_ok,
                     "reason": status.0,
                     "http": http_code
                 })));
+                if is_ok {
+                    if let Some(w) = sender {
+                        request_tab_favicon(id, is_private, &w, p_done.clone(), None);
+                    }
+                }
             }
         }
         Ok(())
@@ -4461,53 +5094,28 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn is_safe_host(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 || host.contains("..") || !host.contains('.') {
-        return false;
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
     }
-    host.bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
-}
-
-fn fetch_favicon_png(host: &str, cache_path: &Path) -> Option<Vec<u8>> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let url = format!("https://www.google.com/s2/favicons?domain={host}&sz=32");
-    let out = Command::new("curl.exe")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "--fail",
-            "--silent",
-            "--location",
-            "--proto",
-            "=https",
-            "--max-time",
-            "5",
-            &url,
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() || out.stdout.len() < 32 || out.stdout.len() > 131_072 {
-        return None;
-    }
-    let b = &out.stdout;
-    let is_img = b.starts_with(b"\x89PNG\r\n\x1a\n")
-        || b.starts_with(b"\x00\x00\x01\x00")
-        || b.starts_with(b"GIF8")
-        || b.starts_with(b"\xFF\xD8\xFF")
-        || (b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP");
-    if !is_img {
-        return None;
-    }
-    // Scrittura atomica su file temporaneo + rename per evitare race tra schede sullo stesso host.
-    let tmp = cache_path.with_extension(format!("{:?}.tmp", std::thread::current().id()));
-    if fs::write(&tmp, b).is_ok() {
-        let _ = fs::rename(&tmp, cache_path);
-        let _ = fs::remove_file(&tmp);
-    }
-    Some(out.stdout)
+    out
 }
 
 fn is_valid_webp(b: &[u8]) -> bool {
@@ -4587,6 +5195,91 @@ fn is_safe_rel_path(rel: &str) -> bool {
     true
 }
 
+fn load_session_file(data_root: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(data_root.join("session.json")).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    if val.is_object() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn save_session_file(data_root: &Path, payload: &Value) {
+    let _ = fs::create_dir_all(data_root);
+    let dst = data_root.join("session.json");
+    let tmp = data_root.join("session.json.tmp");
+    let Ok(serialized) = serde_json::to_string(payload) else {
+        return;
+    };
+    if fs::write(&tmp, serialized).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return;
+    }
+    if fs::rename(&tmp, &dst).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn delete_session_file(data_root: &Path) {
+    let _ = fs::remove_file(data_root.join("session.json"));
+}
+
+fn is_non_empty_session(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Object(map) => {
+            if let Some(items) = map.get("items").and_then(|x| x.as_array()) {
+                return !items.is_empty();
+            }
+            if let Some(tabs) = map.get("tabs").and_then(|x| x.as_array()) {
+                return !tabs.is_empty();
+            }
+            !map.is_empty()
+        }
+        Value::Array(arr) => !arr.is_empty(),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+fn apply_session_save(data_root: &Path, volatile_history: bool, v: &Value) {
+    if v.get("cmd").and_then(|x| x.as_str()) != Some("session-save") {
+        return;
+    }
+    if volatile_history {
+        delete_session_file(data_root);
+        return;
+    }
+    let mut merged = load_session_file(data_root)
+        .and_then(|val| val.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(last_val) = v.get("lastSession") {
+        if !last_val.is_null() {
+            merged.insert("lastSession".to_string(), last_val.clone());
+        }
+    }
+    if let Some(backup_val) = v.get("backup") {
+        if !backup_val.is_null() {
+            let existing_non_empty = merged
+                .get("backup")
+                .map(is_non_empty_session)
+                .unwrap_or(false);
+            if !existing_non_empty || is_non_empty_session(backup_val) {
+                merged.insert("backup".to_string(), backup_val.clone());
+            }
+        }
+    }
+    if let Some(ro_val) = v.get("restoreOnce") {
+        if let Some(b) = ro_val.as_bool() {
+            merged.insert("restoreOnce".to_string(), Value::Bool(b));
+        }
+    }
+    if !merged.is_empty() {
+        save_session_file(data_root, &Value::Object(merged));
+    }
+}
+
 fn sanitize_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -4597,10 +5290,73 @@ fn sanitize_filename(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_end_matches('.');
     if trimmed.is_empty() {
-        "download".to_string()
-    } else {
-        trimmed.chars().take(180).collect()
+        return "download".to_string();
     }
+    let (stem, ext) = split_stem_ext(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    let safe = if matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        format!("_{stem}{ext}")
+    } else {
+        trimmed.to_string()
+    };
+    safe.chars().take(180).collect()
+}
+
+fn split_stem_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
+        _ => (name, ""),
+    }
+}
+
+fn unique_download_path(dir: &Path, safe_name: &str, in_flight: &[DownloadItem]) -> (PathBuf, String) {
+    let candidate = dir.join(safe_name);
+    let taken = |p: &Path| {
+        p.exists()
+            || in_flight.iter().any(|item| {
+                item.state == 0
+                    && item
+                        .path
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&p.to_string_lossy())
+            })
+    };
+    if !taken(&candidate) {
+        return (candidate, safe_name.to_string());
+    }
+    let (stem, ext) = split_stem_ext(safe_name);
+    for n in 1..=9999u32 {
+        let name = format!("{stem} ({n}){ext}");
+        let p = dir.join(&name);
+        if !taken(&p) {
+            return (p, name);
+        }
+    }
+    (candidate, safe_name.to_string())
 }
 
 fn is_safe_open_ext(path: &Path) -> bool {
@@ -4979,6 +5735,57 @@ fn copy_text_to_clipboard(text: &str) -> bool {
 #[cfg(not(target_os = "windows"))]
 fn copy_text_to_clipboard(_text: &str) -> bool {
     false
+}
+
+#[cfg(target_os = "windows")]
+fn read_text_from_clipboard() -> String {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: *mut core::ffi::c_void) -> i32;
+        fn GetClipboardData(format: u32) -> *mut core::ffi::c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(hmem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+        fn GlobalUnlock(hmem: *mut core::ffi::c_void) -> i32;
+        fn GlobalSize(hmem: *mut core::ffi::c_void) -> usize;
+    }
+    const CF_UNICODETEXT: u32 = 13;
+    const MAX_CLIP_U16: usize = 8192;
+
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return String::new();
+        }
+        let hmem = GetClipboardData(CF_UNICODETEXT);
+        if hmem.is_null() {
+            let _ = CloseClipboard();
+            return String::new();
+        }
+        let max_bytes = GlobalSize(hmem);
+        let max_units = (max_bytes / std::mem::size_of::<u16>()).min(MAX_CLIP_U16);
+        if max_units == 0 {
+            let _ = CloseClipboard();
+            return String::new();
+        }
+        let ptr = GlobalLock(hmem) as *const u16;
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return String::new();
+        }
+        let slice = std::slice::from_raw_parts(ptr, max_units);
+        let len = slice.iter().position(|&c| c == 0).unwrap_or(max_units);
+        let out = String::from_utf16_lossy(&slice[..len]);
+        let _ = GlobalUnlock(hmem);
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_text_from_clipboard() -> String {
+    String::new()
 }
 
 #[cfg(target_os = "windows")]
@@ -5649,7 +6456,26 @@ fn single_instance_pipe_name() -> Vec<u16> {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .take(32)
         .collect();
-    let name = format!(r"\\.\pipe\KASE.Browser.IPC.{clean}");
+    let name = match std::env::var_os("KASE_DATA_DIR") {
+        Some(dir) if !dir.is_empty() => {
+            let norm = dir
+                .to_string_lossy()
+                .trim()
+                .to_lowercase()
+                .replace('/', "\\");
+            if norm.is_empty() {
+                format!(r"\\.\pipe\KASE.Browser.IPC.{clean}")
+            } else {
+                let mut hash: u64 = 0xcbf29ce484222325;
+                for b in norm.as_bytes() {
+                    hash ^= *b as u64;
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+                format!(r"\\.\pipe\KASE.Browser.IPC.{clean}.{hash:016x}")
+            }
+        }
+        _ => format!(r"\\.\pipe\KASE.Browser.IPC.{clean}"),
+    };
     OsStr::new(&name).encode_wide().chain(Some(0)).collect()
 }
 
