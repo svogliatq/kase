@@ -400,6 +400,27 @@ mod imp {
         }
     }
 
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetClassLongPtrW(hwnd: Handle, index: i32, new_long: isize) -> usize;
+    }
+
+    const GCLP_HBRBACKGROUND: i32 = -10;
+
+    fn get_or_create_dark_brush() -> Handle {
+        let cached = DARK_BRUSH.load(Ordering::Relaxed);
+        if cached != 0 {
+            return cached as Handle;
+        }
+        // COLORREF = 0x00BBGGRR -> #09090b
+        let b = unsafe { CreateSolidBrush(0x000B_0909) };
+        if !b.is_null() {
+            let _ = DARK_BRUSH.compare_exchange(0, b as isize, Ordering::Relaxed, Ordering::Relaxed);
+            return DARK_BRUSH.load(Ordering::Relaxed) as Handle;
+        }
+        unsafe { GetStockObject(BLACK_BRUSH) }
+    }
+
     pub fn install_borderless_subclass(hwnd: Handle) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
         if hwnd.is_null() {
@@ -413,6 +434,10 @@ mod imp {
             return;
         }
         unsafe {
+            let brush = get_or_create_dark_brush();
+            if !brush.is_null() {
+                let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush as isize);
+            }
             let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, borderless_wndproc as *const () as usize as isize);
             if prev != 0 {
                 ORIG_WNDPROC.store(prev, Ordering::Release);
@@ -847,6 +872,21 @@ mod imp {
 
     const PM_REMOVE: u32 = 0x0001;
 
+    pub fn set_window_cloaked(hwnd: isize, cloaked: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        let val: i32 = if cloaked { 1 } else { 0 };
+        unsafe {
+            let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                hwnd as _,
+                13, // DWMWA_CLOAK
+                &val as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
     pub fn pump_win32_messages() {
         unsafe {
             let mut msg = Msg::default();
@@ -880,6 +920,7 @@ mod imp {
     }
 
     pub fn show_error_dialog(_title: &str, _text: &str) {}
+    pub fn set_window_cloaked(_hwnd: isize, _cloaked: bool) {}
     pub fn pump_win32_messages() {}
     pub fn install_borderless_subclass(_hwnd: *mut core::ffi::c_void) {}
     pub fn get_fullscreen_size() -> Option<(u32, u32)> {
@@ -893,12 +934,12 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub use imp::{
     clamp_window_state, create_hglobal_istream, get_fullscreen_size, install_borderless_subclass,
-    pump_win32_messages, read_hglobal_istream, set_fullscreen_frame, show_error_dialog,
-    trim_working_set_safe, JobGuard,
+    pump_win32_messages, read_hglobal_istream, set_fullscreen_frame, set_window_cloaked,
+    show_error_dialog, trim_working_set_safe, JobGuard,
 };
 
 #[cfg(not(target_os = "windows"))]
 pub use imp::{
     clamp_window_state, get_fullscreen_size, install_borderless_subclass, pump_win32_messages,
-    set_fullscreen_frame, show_error_dialog, trim_working_set_safe, JobGuard,
+    set_fullscreen_frame, set_window_cloaked, show_error_dialog, trim_working_set_safe, JobGuard,
 };

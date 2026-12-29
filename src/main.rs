@@ -216,6 +216,8 @@ struct KaseApp {
     fav_mem: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
     custom_bg_mem: Arc<Mutex<Option<Vec<u8>>>>,
     ui_ready: bool,
+    window_shown: bool,
+    saved_maximized: bool,
     pending_launch_urls: Vec<String>,
 }
 
@@ -326,6 +328,8 @@ impl KaseApp {
             fav_mem: Arc::new(Mutex::new(HashMap::new())),
             custom_bg_mem: Arc::new(Mutex::new(initial_custom_bg)),
             ui_ready: false,
+            window_shown: false,
+            saved_maximized: false,
             pending_launch_urls: initial_url.into_iter().collect(),
         }
     }
@@ -1163,7 +1167,7 @@ impl KaseApp {
 
         builder = builder
             .with_bounds(bounds)
-            .with_background_color((255, 255, 255, 255))
+            .with_background_color((9, 9, 11, 255))
             .with_additional_browser_args(browser_args)
             .with_browser_extensions_enabled(enable_ext)
             .with_devtools(true)
@@ -1609,6 +1613,30 @@ impl KaseApp {
         self.compat_ctx = None;
         let _ = fs::remove_dir_all(self.data_root.join("Private"));
         let _ = fs::remove_dir_all(self.data_root.join("CompatTcp"));
+    }
+
+    fn reveal_main_window(&mut self) {
+        if self.window_shown {
+            return;
+        }
+        self.window_shown = true;
+        if let Some(w) = &self.window {
+            let hwnd_opt = get_window_hwnd(w);
+            if self.saved_maximized {
+                if let Some(h) = hwnd_opt {
+                    win_util::set_window_cloaked(h, true);
+                }
+                w.set_maximized(true);
+                w.set_visible(true);
+                if let Some(h) = hwnd_opt {
+                    win_util::set_window_cloaked(h, false);
+                }
+            } else {
+                w.set_visible(true);
+            }
+            w.focus_window();
+        }
+        self.update_layout(true);
     }
 
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
@@ -2617,6 +2645,9 @@ impl KaseApp {
                     "ok": ok
                 }));
             }
+            "ui-ready" => {
+                self.reveal_main_window();
+            }
             "ready" => {
                 self.ui_ready = true;
                 let _ = fs::remove_file(self.data_root.join("ui_migrated_ls.json"));
@@ -3120,6 +3151,9 @@ impl KaseApp {
                     self.send_json(json!({ "op": "popup", "id": id, "url": url }));
                 }
             }
+            "__show_window_fallback" => {
+                self.reveal_main_window();
+            }
             "__dl_blocked" => {
                 self.send_json(json!({ "op": "download-blocked" }));
             }
@@ -3250,13 +3284,15 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         let mut attrs = Window::default_attributes()
             .with_title("KASE")
             .with_decorations(false)
+            .with_visible(false)
             .with_min_inner_size(LogicalSize::new(640.0, 480.0));
         if let Some(st) = saved_state {
+            self.saved_maximized = st.maximized;
             attrs = attrs
                 .with_inner_size(PhysicalSize::new(st.width, st.height))
-                .with_position(PhysicalPosition::new(st.x, st.y))
-                .with_maximized(st.maximized);
+                .with_position(PhysicalPosition::new(st.x, st.y));
         } else {
+            self.saved_maximized = false;
             attrs = attrs.with_inner_size(LogicalSize::new(1280.0, 800.0));
         }
         #[cfg(target_os = "windows")]
@@ -3267,6 +3303,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
             use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
             let sm_cx = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
             let sm_cy = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16) as u32;
+            attrs = attrs.with_class_name("KASEMainWindow");
             let win_ic = Icon::from_resource(1, Some(PhysicalSize::new(sm_cx, sm_cy)))
                 .ok()
                 .or_else(load_window_icon);
@@ -3330,7 +3367,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                 position: LogicalPosition::new(0.0, 0.0).into(),
                 size: PhysicalSize::new(size.width, size.height).into(),
             })
-            .with_background_color((2, 2, 4, 255))
+            .with_background_color((9, 9, 11, 255))
             .with_additional_browser_args(&chrome_args)
             .with_browser_extensions_enabled(true)
             .with_browser_accelerator_keys(false);
@@ -3652,6 +3689,14 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         self.overlay_window = overlay_window;
         self.overlay_webview = overlay_webview;
         self.update_layout(true);
+
+        // Fallback di sicurezza (~600ms): garantisce che la finestra diventi visibile anche se `ui-ready` ritarda.
+        let reveal_proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = reveal_proxy
+                .send_event(IpcEvent::Internal(json!({ "op": "__show_window_fallback" })));
+        });
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: IpcEvent) {
@@ -3791,6 +3836,7 @@ impl KaseApp {
             use winit::platform::windows::WindowAttributesExtWindows;
             let mut a = Window::default_attributes()
                 .with_title("KASE Overlay")
+                .with_class_name("KASEOverlayWindow")
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_transparent(true)

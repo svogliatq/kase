@@ -342,8 +342,10 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 #panel.compact.overSite::backdrop{background:rgba(0,0,0,.14)}
 
 :root{--ease-open:cubic-bezier(.22,1,.36,1);--ease-close:cubic-bezier(.4,0,1,1);--dur-open:220ms;--dur-close:165ms;--ui-speed:220ms}
-:root[data-speed=slow]{--dur-open:300ms;--dur-close:210ms;--ui-speed:300ms}
-:root[data-speed=fast]{--dur-open:170ms;--dur-close:130ms;--ui-speed:170ms}
+:root{--enter-scale:1}
+:root[data-speed=slow]{--dur-open:300ms;--dur-close:210ms;--ui-speed:300ms;--enter-scale:1.4}
+:root[data-speed=fast]{--dur-open:170ms;--dur-close:130ms;--ui-speed:170ms;--enter-scale:.72}
+:root[data-effects=off]{--enter-scale:0}
 @keyframes kaseDrawerIn{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:none}}
 @keyframes kaseDrawerOut{from{opacity:1;transform:none}to{opacity:0;transform:translateX(20px)}}
 @keyframes kasePopoverIn{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}
@@ -414,7 +416,7 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 #confirmMax,#cancelMax{justify-content:center}
 #confirmMax{font-weight:600}
 #panel:has(.guardLimits) .fine{line-height:1.55}
-.hasPage main{display:none!important}
+.hasPage main:not(.tls-bg){display:none!important}
 body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!important;opacity:1;border-radius:0;background:#151519}
 #deviceStatus{width:auto;height:30px;padding:0 11px;border-radius:10px;background:#303036;white-space:nowrap;color:var(--accent);font-size:12px}
 #deviceStatus:hover:enabled{background:#3f3f48;color:#fff}
@@ -844,3 +846,13 @@ main.tls-bg #sky{opacity:.42;pointer-events:none}
 .settingsPage .backupCard p.fine,.backupCard p.fine{margin:0 0 4px;color:#c3c3cf;font-size:13px;line-height:1.45}
 .backupRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .backupCard .action{min-height:38px;font-size:12.5px;justify-content:center}
+
+/* KASE 0.6.4: Animazione d'apertura KASE Fluid (~200ms, solo GPU, non bloccante) */
+@keyframes kaseEnterBar{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@keyframes kaseEnterVisual{from{opacity:0}to{opacity:1}}
+@keyframes kaseEnterCenter{from{opacity:0;transform:translate(-50%,calc(-50% + 8px))}to{opacity:1;transform:translate(-50%,-50%)}}
+@media(prefers-reduced-motion:no-preference){
+  :root.kase-enter[data-effects=on] header{animation:kaseEnterBar calc(150ms * var(--enter-scale,1)) cubic-bezier(.22,1,.36,1) both}
+  :root.kase-enter[data-effects=on] #visual{animation:kaseEnterVisual calc(220ms * var(--enter-scale,1)) cubic-bezier(.22,1,.36,1) both}
+  :root.kase-enter[data-effects=on] #center{animation:kaseEnterCenter calc(190ms * var(--enter-scale,1)) cubic-bezier(.22,1,.36,1) calc(30ms * var(--enter-scale,1)) both}
+}

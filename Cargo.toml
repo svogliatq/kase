@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
-description = "KASE 0.6.3 — Fix auto-updater Job Object breakaway e rifinitura card Backup & Ripristino (single-file standalone)"
+description = "KASE 0.6.4 — Avvio zero flash bianco, animazione d'apertura KASE Fluid solo GPU (~200 ms) e audit completo (single-file standalone)"
 
 [dependencies]
 http = "1"
