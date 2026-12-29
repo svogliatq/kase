@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2021"
-description = "KASE 0.6.4 — Avvio zero flash bianco, animazione d'apertura KASE Fluid solo GPU (~200 ms) e audit completo (single-file standalone)"
+description = "KASE 0.6.5 — Release di blindatura: updater verificato SHA-256, privacy Incognito, Shield ottimizzato e avvio fluido"
 
 [dependencies]
 http = "1"

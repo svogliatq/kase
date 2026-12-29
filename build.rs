@@ -45,11 +45,11 @@ fn main() {
     let rc_file = manifest_dir.join("assets").join("kase.rc");
     let res_file = out_dir.join("kase.res");
 
-    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.6.4".to_string());
+    let pkg_ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.6.5".to_string());
     let mut parts = pkg_ver.split('.');
     let major = parts.next().unwrap_or("0");
     let minor = parts.next().unwrap_or("6");
-    let patch = parts.next().unwrap_or("4");
+    let patch = parts.next().unwrap_or("5");
     let ver_str = format!("{major}.{minor}.{patch}.0");
 
     if let Some(rc) = find_rc_exe() {

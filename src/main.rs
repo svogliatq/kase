@@ -78,7 +78,7 @@ use wry::{
 const TOOLBAR_HEIGHT: f64 = 94.0;
 const MAX_IPC_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CUSTOM_BG_BYTES: usize = 2 * 1024 * 1024;
-const BROWSER_ARGS_BASE: &str = "--process-per-site --renderer-process-limit=6 --disk-cache-size=104857600 --media-cache-size=52428800 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --disable-metrics --disable-metrics-reporting --no-pings";
+const BROWSER_ARGS_BASE: &str = "--process-per-site --renderer-process-limit=6 --disk-cache-size=104857600 --media-cache-size=52428800 --disable-features=msWebOOUI,msPdfOOUI --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --disable-metrics --disable-metrics-reporting --no-pings";
 
 #[derive(Debug)]
 enum IpcEvent {
@@ -106,24 +106,23 @@ thread_local! {
 }
 
 fn drain_pending_perms(filter_tab: Option<u64>) {
-    PENDING_PERMS.with(|cell| {
+    let removed: Vec<PendingPermission> = PENDING_PERMS.with(|cell| {
         let mut map = cell.borrow_mut();
         let keys: Vec<u64> = map
             .iter()
             .filter(|(_, p)| filter_tab.map(|t| p.tab_id == t).unwrap_or(true))
             .map(|(k, _)| *k)
             .collect();
-        for k in keys {
-            if let Some(perm) = map.remove(&k) {
-                unsafe {
-                    let _ = perm.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                    if let Some(def) = perm.deferral {
-                        let _ = def.Complete();
-                    }
-                }
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    });
+    for perm in removed {
+        unsafe {
+            let _ = perm.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+            if let Some(def) = perm.deferral {
+                let _ = def.Complete();
             }
         }
-    });
+    }
 }
 
 #[derive(Clone)]
@@ -219,6 +218,7 @@ struct KaseApp {
     window_shown: bool,
     saved_maximized: bool,
     pending_launch_urls: Vec<String>,
+    verified_update: Option<(String, String)>,
 }
 
 impl KaseApp {
@@ -241,7 +241,9 @@ impl KaseApp {
         let _ = fs::remove_dir_all(data_root.join("CompatTcp"));
 
         // Timer leggero ogni 30s per mettere in risparmio memoria (WebView2 Low + TrySuspend) le schede inattive.
-        let mem_tick_enabled = Arc::new(AtomicBool::new(true));
+        let mem_tick_enabled = Arc::new(AtomicBool::new(
+            app_config.sleep_mins > 0 || app_config.discard_mins > 0,
+        ));
         let mem_tick_flag = mem_tick_enabled.clone();
         let mem_proxy = proxy.clone();
         std::thread::spawn(move || loop {
@@ -331,6 +333,7 @@ impl KaseApp {
             window_shown: false,
             saved_maximized: false,
             pending_launch_urls: initial_url.into_iter().collect(),
+            verified_update: None,
         }
     }
 
@@ -365,7 +368,10 @@ impl KaseApp {
             return;
         };
         let main_size = main_w.inner_size();
-        if main_size.width == 0 || main_size.height == 0 || self.occluded || self.overlay_mode == 0
+        if main_size.width < 320
+            || main_size.height < 240
+            || self.occluded
+            || self.overlay_mode == 0
         {
             let _ = ov_wv.set_visible(false);
             hide_window_native(ov_w);
@@ -378,14 +384,17 @@ impl KaseApp {
         let shadow_pad = (14.0 * scale).round() as i32;
         let (x, y, w, h) = if self.overlay_mode == 3 {
             if let Some((ax, ay, aw)) = self.overlay_anchor {
-                let max_w = (main_size.width as i32 - (16.0 * scale).round() as i32).max(200);
+                let min_w = (220.0 * scale).round() as i32;
+                let max_w = (main_size.width as i32 - (16.0 * scale).round() as i32).max(min_w);
                 let w = ((aw as f64) * scale).round() as i32 + shadow_pad * 2;
-                let w = w.clamp((220.0 * scale).round() as i32, max_w);
+                let w = w.clamp(min_w, max_w);
                 let top_px = ((ay as f64) * scale).round() as i32;
+                let min_h = (64.0 * scale).round() as i32;
                 let max_h = (main_size.height as i32 - top_px - (12.0 * scale).round() as i32)
-                    .max((80.0 * scale).round() as i32);
+                    .max((80.0 * scale).round() as i32)
+                    .max(min_h);
                 let h = ((self.overlay_size.1 as f64) * scale).round() as i32;
-                let h = h.clamp((64.0 * scale).round() as i32, max_h);
+                let h = h.clamp(min_h, max_h);
                 let x = main_pos.x + ((ax as f64) * scale).round() as i32 - shadow_pad;
                 let y = main_pos.y + top_px - shadow_pad;
                 (x, y, w, h)
@@ -393,12 +402,14 @@ impl KaseApp {
                 return;
             }
         } else {
-            let max_w = (main_size.width as i32 - (32.0 * scale).round() as i32).max(200);
-            let max_h = (main_size.height as i32 - (48.0 * scale).round() as i32).max(52);
+            let min_w = (180.0 * scale).round() as i32;
+            let min_h = (52.0 * scale).round() as i32;
+            let max_w = (main_size.width as i32 - (32.0 * scale).round() as i32).max(min_w);
+            let max_h = (main_size.height as i32 - (48.0 * scale).round() as i32).max(min_h);
             let w = ((self.overlay_size.0 as f64) * scale).round() as i32;
             let h = ((self.overlay_size.1 as f64) * scale).round() as i32;
-            let w = w.clamp((180.0 * scale).round() as i32, max_w);
-            let h = h.clamp((52.0 * scale).round() as i32, max_h);
+            let w = w.clamp(min_w, max_w);
+            let h = h.clamp(min_h, max_h);
             let x = main_pos.x + (main_size.width as i32 - w) / 2;
             let bottom_margin = (28.0 * scale).round() as i32;
             let y = (main_pos.y + main_size.height as i32 - h - bottom_margin + shadow_pad)
@@ -577,6 +588,9 @@ impl KaseApp {
                 }));
             }
             return;
+        }
+        if self.overlay_perm_seq.is_some() {
+            self.dismiss_overlay_perm(false);
         }
         let seq = payload.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
         self.ensure_overlay_resumed();
@@ -977,6 +991,7 @@ impl KaseApp {
             }
         }
         self.update_layout(false);
+        self.send_download_badge();
         self.focus_active_surface();
     }
 
@@ -997,16 +1012,13 @@ impl KaseApp {
 
     fn is_loopback_http(url: &str) -> bool {
         let low = url.trim().to_ascii_lowercase();
-        let Some(rest) = low.strip_prefix("http://") else {
+        if !low.starts_with("http://") {
+            return false;
+        }
+        let Some(host) = shield::extract_host(&low) else {
             return false;
         };
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        host == "localhost"
-            || host.starts_with("localhost:")
-            || host == "127.0.0.1"
-            || host.starts_with("127.0.0.1:")
-            || host == "[::1]"
-            || host.starts_with("[::1]:")
+        matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
     }
 
     fn is_oauth_popup_url(url: &str) -> bool {
@@ -1014,26 +1026,42 @@ impl KaseApp {
         if low == "about:blank" {
             return true;
         }
-        if !low.starts_with("https://") {
+        let Some(rest) = low.strip_prefix("https://") else {
             return false;
-        }
-        low.starts_with("https://accounts.google.com/")
-            || low.starts_with("https://accounts.youtube.com/")
-            || low.starts_with("https://login.live.com/")
-            || low.starts_with("https://login.microsoftonline.com/")
-            || low.starts_with("https://appleid.apple.com/")
-            || low.starts_with("https://github.com/login")
-            || low.starts_with("https://discord.com/oauth2")
-            || low.starts_with("https://id.twitch.tv/")
-            || low.starts_with("https://login.yahoo.com/")
-            || low.starts_with("https://accounts.spotify.com/")
-            || low.starts_with("https://www.facebook.com/login")
-            || low.starts_with("https://www.facebook.com/v")
-            || low.starts_with("https://facebook.com/v")
-            || low.starts_with("https://steamcommunity.com/openid")
-            || low.contains(".auth0.com/")
-            || low.contains("/oauth")
-            || low.contains("/authorize?")
+        };
+        let Some(host) = shield::extract_host(&low) else {
+            return false;
+        };
+        let path = match rest.find('/') {
+            Some(idx) => {
+                let after = &rest[idx..];
+                after.split(['?', '#']).next().unwrap_or(after)
+            }
+            None => "/",
+        };
+        matches!(
+            host.as_str(),
+            "accounts.google.com"
+                | "accounts.youtube.com"
+                | "login.live.com"
+                | "login.microsoftonline.com"
+                | "appleid.apple.com"
+                | "id.twitch.tv"
+                | "login.yahoo.com"
+                | "accounts.spotify.com"
+                | "auth0.com"
+                | "okta.com"
+        ) || host.ends_with(".auth0.com")
+            || host.ends_with(".okta.com")
+            || (host == "github.com"
+                && (path.starts_with("/login") || path.starts_with("/sessions/")))
+            || (host == "discord.com"
+                && (path.starts_with("/oauth2/") || path.starts_with("/login")))
+            || ((host == "facebook.com"
+                || host == "www.facebook.com"
+                || host == "m.facebook.com")
+                && (path.starts_with("/login") || path.starts_with("/v")))
+            || (host == "steamcommunity.com" && path.starts_with("/openid/"))
     }
 
     fn is_http_scheme(url: &str) -> bool {
@@ -1362,6 +1390,7 @@ impl KaseApp {
                     .or_else(|| Some(webview.environment()));
                 shield::attach_tab_shield(
                     id,
+                    private,
                     &webview.webview(),
                     env_for_shield,
                     self.shield.clone(),
@@ -1567,8 +1596,10 @@ impl KaseApp {
     }
 
     fn refresh_all_tab_shield_scripts(&self) {
-        for tab in self.tabs.values() {
+        for (&tid, tab) in &self.tabs {
             shield::update_tab_document_script(
+                tid,
+                tab.private,
                 &tab.webview.webview(),
                 &tab.shield_script_id,
                 &self.shield,
@@ -1666,18 +1697,46 @@ impl KaseApp {
         self.overlay_window = None;
         drain_pending_perms(None);
         self.tabs.clear();
+        self.chrome = None;
+        self.normal_env = None;
+        self.normal_ctx = None;
         self.wipe_temp_profiles();
+        self.window = None;
+        std::thread::sleep(Duration::from_millis(150));
         self.clean_temp_caches_on_exit();
         event_loop.exit();
     }
 
+    fn active_download_scope(&self) -> u64 {
+        self.tabs
+            .get(&self.active_tab)
+            .map(|t| {
+                if t.private || t.compat_tcp {
+                    self.active_tab
+                } else {
+                    0
+                }
+            })
+            .unwrap_or(0)
+    }
+
     fn send_download_badge(&self) {
+        let scope = self.active_download_scope();
         let (active, total) = self
             .downloads
             .lock()
             .map(|list| {
-                let a = list.iter().filter(|x| x.state == 0).count();
-                (a, list.len())
+                let mut a = 0usize;
+                let mut t = 0usize;
+                for x in list.iter() {
+                    if x.scope == scope {
+                        t += 1;
+                        if x.state == 0 {
+                            a += 1;
+                        }
+                    }
+                }
+                (a, t)
             })
             .unwrap_or((0, 0));
         self.send_json(json!({
@@ -1687,35 +1746,58 @@ impl KaseApp {
         }));
     }
 
-    fn handle_downloads_cmd(&self, scope: u64, action: u64, target_id: u64) {
-        let list = self.downloads.lock().ok();
-        let Some(mut items) = list else {
-            self.send_json(json!({ "op": "transfer-end", "scope": scope }));
+    fn purge_tab_downloads(&self, tab_id: u64) {
+        if tab_id == 0 {
             return;
-        };
+        }
+        if let Ok(mut list) = self.downloads.lock() {
+            list.retain(|x| x.scope != tab_id);
+        }
+    }
+
+    fn handle_downloads_cmd(&self, scope: u64, action: u64, target_id: u64) {
         if action == 1 || action == 2 {
-            if let Some(item) = items.iter().find(|x| x.id == target_id && x.scope == scope) {
-                if item.path.is_file() {
+            let target_path = self
+                .downloads
+                .lock()
+                .ok()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|x| x.id == target_id && x.scope == scope)
+                        .map(|x| x.path.clone())
+                });
+            match target_path {
+                Some(path) if path.is_file() => {
                     if action == 1 {
-                        if !open_file_default(&item.path) {
+                        if !open_file_default(&path) {
                             self.send_json(json!({ "op": "file-error" }));
                         }
                     } else {
-                        reveal_in_explorer(&item.path);
+                        reveal_in_explorer(&path);
                     }
-                } else {
+                }
+                _ => {
                     self.send_json(json!({ "op": "file-error" }));
                 }
             }
             return;
         }
+        let Ok(mut items) = self.downloads.lock() else {
+            self.send_json(json!({ "op": "transfer-end", "scope": scope }));
+            return;
+        };
         if action == 3 {
             if let Some(item) = items.iter_mut().find(|x| x.id == target_id && x.scope == scope) {
                 item.state = 2;
             }
         }
-        let active_n = items.iter().filter(|x| x.state == 0).count();
-        let total_n = items.len();
+        let active_scope = self.active_download_scope();
+        let active_n = items
+            .iter()
+            .filter(|x| x.scope == active_scope && x.state == 0)
+            .count();
+        let total_n = items.iter().filter(|x| x.scope == active_scope).count();
         let records: Vec<Value> = items
             .iter()
             .filter(|x| x.scope == scope)
@@ -1789,10 +1871,12 @@ impl KaseApp {
                 drain_pending_perms(Some(id));
                 self.tabs.remove(&id);
                 self.shield.remove_tab(id);
+                self.purge_tab_downloads(id);
                 if self.active_tab == id {
                     self.active_tab = 0;
                 }
                 self.update_layout(false);
+                self.send_download_badge();
             }
             "discard" => {
                 let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -1806,10 +1890,12 @@ impl KaseApp {
                     drain_pending_perms(Some(id));
                     self.tabs.remove(&id);
                     self.shield.remove_tab(id);
+                    self.purge_tab_downloads(id);
                     if self.active_tab == id {
                         self.active_tab = 0;
                     }
                     self.update_layout(false);
+                    self.send_download_badge();
                     self.send_json(json!({ "op": "tab-discarded", "id": id }));
                 }
             }
@@ -1912,7 +1998,35 @@ impl KaseApp {
             "shield-toggle-site" => {
                 let raw_host = v.get("host").and_then(|x| x.as_str()).unwrap_or("");
                 let reload = v.get("reload").and_then(|x| x.as_bool()).unwrap_or(true);
-                if let Some((_domain, _excluded)) = self.shield.toggle_site_exception(raw_host) {
+                let active_id = self.active_tab;
+                let active_is_private = self
+                    .tabs
+                    .get(&active_id)
+                    .map(|t| t.private)
+                    .unwrap_or(false);
+                if active_is_private && active_id > 0 {
+                    if self
+                        .shield
+                        .toggle_private_site_exception(active_id, raw_host)
+                        .is_some()
+                    {
+                        if let Some(tab) = self.tabs.get_mut(&active_id) {
+                            shield::update_tab_document_script(
+                                active_id,
+                                true,
+                                &tab.webview.webview(),
+                                &tab.shield_script_id,
+                                &self.shield,
+                            );
+                            if reload {
+                                Self::resume_tab_if_needed(tab);
+                                let _ = tab.webview.reload();
+                            }
+                        }
+                    }
+                } else if let Some((_domain, _excluded)) =
+                    self.shield.toggle_site_exception(raw_host)
+                {
                     let snap = self.shield.snapshot();
                     let mut list: Vec<String> = snap.excluded_domains.into_iter().collect();
                     list.sort();
@@ -1921,8 +2035,8 @@ impl KaseApp {
                     let _ = config::save_config(&self.data_root, &self.app_config);
                     self.refresh_all_tab_shield_scripts();
                     self.send_shield_sync();
-                    if reload && self.active_tab > 0 {
-                        if let Some(tab) = self.tabs.get_mut(&self.active_tab) {
+                    if reload && active_id > 0 {
+                        if let Some(tab) = self.tabs.get_mut(&active_id) {
                             Self::resume_tab_if_needed(tab);
                             let _ = tab.webview.reload();
                         }
@@ -2566,8 +2680,15 @@ impl KaseApp {
                 });
             }
             "update-install" => {
-                let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let sha = v.get("sha256").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let Some((url, sha)) = self.verified_update.clone() else {
+                    self.send_json(json!({
+                        "op": "update-info",
+                        "status": "error",
+                        "message": "Nessun aggiornamento verificato disponibile. Ricontrolla prima gli aggiornamenti.",
+                        "current": updater::CURRENT_VERSION
+                    }));
+                    return;
+                };
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     match updater::download_and_schedule_update(&url, &sha) {
@@ -2846,18 +2967,10 @@ impl KaseApp {
                 }
 
                 // Fase B: Soft low-memory + TrySuspend (Tab Sleeping) sulle schede inattive rimanenti.
-                let threshold_secs: u64 = if self.app_config.sleep_mins > 0 {
-                    self.app_config.sleep_mins as u64 * 60
-                } else {
-                    match self.memory_mode {
-                        2 => 60,
-                        1 => 300,
-                        _ => return,
-                    }
-                };
-                if self.app_config.sleep_mins == 0 && self.memory_mode == 0 {
+                if self.app_config.sleep_mins == 0 {
                     return;
                 }
+                let threshold_secs: u64 = self.app_config.sleep_mins as u64 * 60;
                 let active_dl_any: Vec<u64> = self
                     .tabs
                     .keys()
@@ -2924,7 +3037,7 @@ impl KaseApp {
                 let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
                 let active = self.active_tab;
                 let occluded = self.last_sent_occluded;
-                let mem_off = self.memory_mode == 0;
+                let mem_off = self.app_config.sleep_mins == 0;
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.suspend_pending = false;
                     if ok {
@@ -2966,6 +3079,28 @@ impl KaseApp {
             }
             "__update_forward" => {
                 if let Some(payload) = v.get("payload") {
+                    let status = payload
+                        .get("status")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    if status == "available" {
+                        let url = payload
+                            .get("url")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("");
+                        let sha = payload
+                            .get("sha256")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("");
+                        if updater::is_allowed_release_url(url) && updater::is_valid_sha256(sha) {
+                            self.verified_update =
+                                Some((url.to_string(), sha.trim().to_ascii_lowercase()));
+                        } else {
+                            self.verified_update = None;
+                        }
+                    } else {
+                        self.verified_update = None;
+                    }
                     self.send_json(payload.clone());
                 }
             }
@@ -3133,10 +3268,13 @@ impl KaseApp {
                 }
                 drain_pending_perms(Some(id));
                 self.tabs.remove(&id);
+                self.shield.remove_tab(id);
+                self.purge_tab_downloads(id);
                 if self.active_tab == id {
                     self.active_tab = 0;
                 }
                 self.update_layout(false);
+                self.send_download_badge();
                 self.send_json(json!({ "op": "crashed", "id": id }));
             }
             "__blocked" => {

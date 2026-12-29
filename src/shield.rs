@@ -3,8 +3,8 @@
 //! Progettato per zero dipendenze esterne, lookup in memoria a bassa latenza e 0 `.unwrap()`/`.expect()`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -43,21 +43,7 @@ impl ShieldSettings {
     }
 
     pub fn is_excluded(&self, host: &str) -> bool {
-        let norm = normalize_host_fast(host);
-        if norm.is_empty() {
-            return false;
-        }
-        if self.excluded_domains.contains(norm) {
-            return true;
-        }
-        let mut cur = norm;
-        while let Some((_, rest)) = cur.split_once('.') {
-            if self.excluded_domains.contains(rest) {
-                return true;
-            }
-            cur = rest;
-        }
-        false
+        is_host_excluded_set(&self.excluded_domains, host)
     }
 
     pub fn to_json(&self, total_blocked: u64) -> Value {
@@ -77,11 +63,63 @@ impl ShieldSettings {
 
 pub struct ShieldEngine {
     settings: RwLock<ShieldSettings>,
+    level_fast: AtomicU8,
     tab_hosts: RwLock<HashMap<u64, String>>,
+    tab_private: RwLock<HashMap<u64, bool>>,
+    private_excluded: RwLock<HashMap<u64, HashSet<String>>>,
     tab_counts: Mutex<HashMap<u64, u64>>,
     last_emit: Mutex<HashMap<u64, Instant>>,
     total_blocked: AtomicU64,
     session_seed: u32,
+    private_seed_seq: AtomicU64,
+}
+
+fn is_host_excluded_set(set: &HashSet<String>, host: &str) -> bool {
+    let norm = normalize_host_fast(host);
+    if norm.is_empty() || set.is_empty() {
+        return false;
+    }
+    if set.contains(norm) {
+        return true;
+    }
+    let mut cur = norm;
+    while let Some((_, rest)) = cur.split_once('.') {
+        if set.contains(rest) {
+            return true;
+        }
+        cur = rest;
+    }
+    false
+}
+
+fn h_star() -> &'static HSTRING {
+    static H: OnceLock<HSTRING> = OnceLock::new();
+    H.get_or_init(|| HSTRING::from("*"))
+}
+
+fn h_cookie() -> &'static HSTRING {
+    static H: OnceLock<HSTRING> = OnceLock::new();
+    H.get_or_init(|| HSTRING::from("Cookie"))
+}
+
+fn h_referer() -> &'static HSTRING {
+    static H: OnceLock<HSTRING> = OnceLock::new();
+    H.get_or_init(|| HSTRING::from("Referer"))
+}
+
+fn h_sec_fetch_dest() -> &'static HSTRING {
+    static H: OnceLock<HSTRING> = OnceLock::new();
+    H.get_or_init(|| HSTRING::from("Sec-Fetch-Dest"))
+}
+
+fn h_block_reason() -> &'static HSTRING {
+    static H: OnceLock<HSTRING> = OnceLock::new();
+    H.get_or_init(|| HSTRING::from("Blocked by KASE Shield"))
+}
+
+fn h_block_headers() -> &'static HSTRING {
+    static H: OnceLock<HSTRING> = OnceLock::new();
+    H.get_or_init(|| HSTRING::from("Content-Type: text/plain\r\nCache-Control: no-store"))
 }
 
 impl ShieldEngine {
@@ -92,13 +130,18 @@ impl ShieldEngine {
             .unwrap_or(0x5A17_C0DE);
         let pid = std::process::id();
         let seed = (nanos ^ pid.wrapping_mul(0x9E37_79B9)) | 1;
+        let initial_level = cfg.shield_level.min(2);
         Arc::new(Self {
             settings: RwLock::new(ShieldSettings::from_config(cfg)),
+            level_fast: AtomicU8::new(initial_level),
             tab_hosts: RwLock::new(HashMap::new()),
+            tab_private: RwLock::new(HashMap::new()),
+            private_excluded: RwLock::new(HashMap::new()),
             tab_counts: Mutex::new(HashMap::new()),
             last_emit: Mutex::new(HashMap::new()),
             total_blocked: AtomicU64::new(cfg.shield_total_blocked),
             session_seed: seed,
+            private_seed_seq: AtomicU64::new(1),
         })
     }
 
@@ -122,9 +165,79 @@ impl ShieldEngine {
     }
 
     pub fn update_from_config(&self, cfg: &AppConfig) {
+        self.level_fast
+            .store(cfg.shield_level.min(2), Ordering::Relaxed);
         if let Ok(mut g) = self.settings.write() {
             *g = ShieldSettings::from_config(cfg);
         }
+    }
+
+    pub fn register_tab(&self, tab_id: u64, is_private: bool) {
+        if let Ok(mut m) = self.tab_private.write() {
+            m.insert(tab_id, is_private);
+        }
+    }
+
+    pub fn is_tab_private(&self, tab_id: u64) -> bool {
+        self.tab_private
+            .read()
+            .ok()
+            .and_then(|m| m.get(&tab_id).copied())
+            .unwrap_or(false)
+    }
+
+    pub fn toggle_private_site_exception(&self, tab_id: u64, raw_host: &str) -> Option<(String, bool)> {
+        let domain = config::normalize_domain(raw_host)?;
+        let mut map = self.private_excluded.write().ok()?;
+        let set = map.entry(tab_id).or_default();
+        let is_currently_excluded = is_host_excluded_set(set, &domain);
+        let now_excluded = if is_currently_excluded {
+            set.retain(|ex| domain != *ex && !domain.ends_with(&format!(".{ex}")));
+            false
+        } else {
+            if set.len() < 128 {
+                set.insert(domain.clone());
+            }
+            true
+        };
+        Some((domain, now_excluded))
+    }
+
+    fn is_private_excluded(&self, tab_id: u64, host: &str) -> bool {
+        if !self.is_tab_private(tab_id) {
+            return false;
+        }
+        self.private_excluded
+            .read()
+            .ok()
+            .and_then(|m| m.get(&tab_id).map(|set| is_host_excluded_set(set, host)))
+            .unwrap_or(false)
+    }
+
+    pub fn check_request_policy(&self, tab_id: u64, page_host: &str) -> Option<(u8, bool)> {
+        if self.level_fast.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        if self.is_private_excluded(tab_id, page_host) {
+            return None;
+        }
+        let guard = self.settings.read().ok()?;
+        if guard.level == 0 || is_host_excluded_set(&guard.excluded_domains, page_host) {
+            return None;
+        }
+        Some((guard.level, guard.block_3p_cookies))
+    }
+
+    fn next_private_seed(&self, tab_id: u64) -> u32 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0xA5A5_5A5A);
+        let seq = self.private_seed_seq.fetch_add(1, Ordering::Relaxed);
+        let mix = nanos
+            ^ tab_id.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ seq.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        ((mix ^ (mix >> 32)) as u32) | 1
     }
 
     pub fn set_tab_url(&self, tab_id: u64, url: &str) {
@@ -154,6 +267,12 @@ impl ShieldEngine {
         if let Ok(mut m) = self.tab_hosts.write() {
             m.remove(&tab_id);
         }
+        if let Ok(mut m) = self.tab_private.write() {
+            m.remove(&tab_id);
+        }
+        if let Ok(mut m) = self.private_excluded.write() {
+            m.remove(&tab_id);
+        }
         if let Ok(mut m) = self.tab_counts.lock() {
             m.remove(&tab_id);
         }
@@ -163,7 +282,11 @@ impl ShieldEngine {
     }
 
     pub fn record_block(&self, tab_id: u64) -> (u64, u64, bool) {
-        let total = self.total_blocked.fetch_add(1, Ordering::Relaxed) + 1;
+        let total = if self.is_tab_private(tab_id) {
+            self.total_blocked.load(Ordering::Relaxed)
+        } else {
+            self.total_blocked.fetch_add(1, Ordering::Relaxed) + 1
+        };
         let tab_count = if let Ok(mut m) = self.tab_counts.lock() {
             let e = m.entry(tab_id).or_insert(0);
             *e += 1;
@@ -189,8 +312,10 @@ impl ShieldEngine {
     pub fn toggle_site_exception(&self, raw_host: &str) -> Option<(String, bool)> {
         let domain = config::normalize_domain(raw_host)?;
         let mut g = self.settings.write().ok()?;
-        let now_excluded = if g.excluded_domains.contains(&domain) {
-            g.excluded_domains.remove(&domain);
+        let is_currently_excluded = is_host_excluded_set(&g.excluded_domains, &domain);
+        let now_excluded = if is_currently_excluded {
+            g.excluded_domains
+                .retain(|ex| domain != *ex && !domain.ends_with(&format!(".{ex}")));
             false
         } else {
             if g.excluded_domains.len() < 256 {
@@ -201,18 +326,33 @@ impl ShieldEngine {
         Some((domain, now_excluded))
     }
 
+    pub fn is_active_for_host_tab(&self, tab_id: u64, host: &str) -> (bool, u8) {
+        if self.level_fast.load(Ordering::Relaxed) == 0 {
+            return (false, 0);
+        }
+        if self.is_private_excluded(tab_id, host) {
+            return (false, self.level_fast.load(Ordering::Relaxed));
+        }
+        self.is_active_for_host(host)
+    }
+
     pub fn is_active_for_host(&self, host: &str) -> (bool, u8) {
-        let s = self.snapshot();
-        if s.level == 0 || s.is_excluded(host) {
-            (false, s.level)
+        if self.level_fast.load(Ordering::Relaxed) == 0 {
+            return (false, 0);
+        }
+        let Ok(guard) = self.settings.read() else {
+            return (false, 0);
+        };
+        if guard.level == 0 || is_host_excluded_set(&guard.excluded_domains, host) {
+            (false, guard.level)
         } else {
-            (true, s.level)
+            (true, guard.level)
         }
     }
 
     pub fn should_block_popup(&self, tab_id: u64, target_url: &str, is_js_popup: bool) -> bool {
         let source_host = self.tab_host(tab_id);
-        let (active, level) = self.is_active_for_host(&source_host);
+        let (active, level) = self.is_active_for_host_tab(tab_id, &source_host);
         if !active {
             return false;
         }
@@ -241,7 +381,7 @@ impl ShieldEngine {
 
     pub fn should_block_redirect(&self, tab_id: u64, target_url: &str) -> bool {
         let source_host = self.tab_host(tab_id);
-        let (active, level) = self.is_active_for_host(&source_host);
+        let (active, level) = self.is_active_for_host_tab(tab_id, &source_host);
         if !active || source_host.is_empty() {
             return false;
         }
@@ -277,11 +417,26 @@ impl ShieldEngine {
         strip_tracking_url(url)
     }
 
-    pub fn build_document_start_script(&self) -> String {
+    pub fn build_document_start_script(&self, tab_id: u64, is_private: bool) -> String {
         let s = self.snapshot();
-        let excluded_json = serde_json::to_string(&s.excluded_domains.iter().collect::<Vec<_>>())
-            .unwrap_or_else(|_| "[]".to_string());
-        let seed = self.session_seed;
+        let mut excluded: Vec<String> = s.excluded_domains.iter().cloned().collect();
+        if is_private {
+            if let Ok(map) = self.private_excluded.read() {
+                if let Some(priv_set) = map.get(&tab_id) {
+                    for d in priv_set {
+                        if !excluded.iter().any(|x| x == d) {
+                            excluded.push(d.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let excluded_json = serde_json::to_string(&excluded).unwrap_or_else(|_| "[]".to_string());
+        let seed = if is_private {
+            self.next_private_seed(tab_id)
+        } else {
+            self.session_seed
+        };
         format!(
             r#"(function(){{
 'use strict';
@@ -462,6 +617,7 @@ if(CFG.antiFp){{
 /// Collega filtro rete (`WebResourceRequested`) e script `document_start` su una scheda WebView2.
 pub fn attach_tab_shield<F>(
     tab_id: u64,
+    is_private: bool,
     webview: &ICoreWebView2,
     env: Option<ICoreWebView2Environment>,
     engine: Arc<ShieldEngine>,
@@ -470,9 +626,10 @@ pub fn attach_tab_shield<F>(
 ) where
     F: Fn(u64, u64, u64) + Send + Sync + 'static,
 {
-    update_tab_document_script(webview, &script_id_slot, &engine);
+    engine.register_tab(tab_id, is_private);
+    update_tab_document_script(tab_id, is_private, webview, &script_id_slot, &engine);
 
-    let filter_uri = HSTRING::from("*");
+    let filter_uri = h_star();
     unsafe {
         let _ = webview.AddWebResourceRequestedFilter(
             PCWSTR(filter_uri.as_ptr()),
@@ -486,10 +643,10 @@ pub fn attach_tab_shield<F>(
             return Ok(());
         };
         let page_host = engine.tab_host(tab_id);
-        let cfg = engine.snapshot();
-        if cfg.level == 0 || cfg.is_excluded(&page_host) {
+        let Some((level, block_3p_cookies)) = engine.check_request_policy(tab_id, &page_host)
+        else {
             return Ok(());
-        }
+        };
         unsafe {
             let Ok(req) = args.Request() else {
                 return Ok(());
@@ -505,29 +662,47 @@ pub fn attach_tab_shield<F>(
 
             let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
             let _ = args.ResourceContext(&mut ctx);
-            let is_doc = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+            let is_doc_ctx = ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+            let req_headers = req.Headers().ok();
+            let is_top_level_doc = if is_doc_ctx {
+                if let Some(ref headers) = req_headers {
+                    let mut dest_ptr = PWSTR::null();
+                    if headers
+                        .GetHeader(PCWSTR(h_sec_fetch_dest().as_ptr()), &mut dest_ptr)
+                        .is_ok()
+                        && !dest_ptr.is_null()
+                    {
+                        let dest = take_pwstr(dest_ptr);
+                        dest.eq_ignore_ascii_case("document")
+                    } else {
+                        page_host.is_empty() || req_host == page_host
+                    }
+                } else {
+                    page_host.is_empty() || req_host == page_host
+                }
+            } else {
+                false
+            };
             let third_party = !page_host.is_empty()
                 && registrable_domain(&page_host) != registrable_domain(&req_host);
 
-            // 1. Blocco richieste di rete (ads, tracker, popunder, telemetria) prima del download
-            if !is_doc && !is_auth_or_captcha_host(&req_host) {
+            // 1. Blocco richieste di rete (ads, tracker, iframe pubblicitari, popunder, telemetria) prima del download
+            if !is_top_level_doc && !is_auth_or_captcha_host(&req_host) {
                 let mut block = host_matches_list(&req_host, AD_TRACKER_HOSTS)
                     || host_matches_list(&req_host, POPUNDER_CASINO_HOSTS);
-                if !block && cfg.level >= 2 && third_party {
+                if !block && level >= 2 && third_party {
                     block = host_matches_list(&req_host, AGGRESSIVE_HOSTS);
                 }
-                if !block && third_party && has_blocked_subresource_path(&req_url, cfg.level >= 2) {
+                if !block && third_party && has_blocked_subresource_path(&req_url, level >= 2) {
                     block = true;
                 }
                 if block {
                     if let Some(ref e) = env {
-                        let reason = HSTRING::from("Blocked by KASE Shield");
-                        let headers = HSTRING::from("Content-Type: text/plain\r\nCache-Control: no-store");
                         if let Ok(resp) = e.CreateWebResourceResponse(
                             None,
                             204,
-                            PCWSTR(reason.as_ptr()),
-                            PCWSTR(headers.as_ptr()),
+                            PCWSTR(h_block_reason().as_ptr()),
+                            PCWSTR(h_block_headers().as_ptr()),
                         ) {
                             let _ = args.SetResponse(&resp);
                             let (tab_c, tot_c, emit) = engine.record_block(tab_id);
@@ -541,19 +716,20 @@ pub fn attach_tab_shield<F>(
             }
 
             // 2. Cookie di terze parti e Referrer pulito (strict-origin-when-cross-origin)
-            if let Ok(headers) = req.Headers() {
-                if cfg.block_3p_cookies
-                    && !is_doc
+            if let Some(headers) = req_headers {
+                if block_3p_cookies
+                    && !is_top_level_doc
                     && third_party
                     && !is_auth_or_captcha_host(&req_host)
                 {
-                    let h_cookie = HSTRING::from("Cookie");
-                    let _ = headers.RemoveHeader(PCWSTR(h_cookie.as_ptr()));
+                    let _ = headers.RemoveHeader(PCWSTR(h_cookie().as_ptr()));
                 }
 
-                let h_ref = HSTRING::from("Referer");
+                let h_ref = h_referer();
                 let mut ref_ptr = PWSTR::null();
-                if headers.GetHeader(PCWSTR(h_ref.as_ptr()), &mut ref_ptr).is_ok()
+                if headers
+                    .GetHeader(PCWSTR(h_ref.as_ptr()), &mut ref_ptr)
+                    .is_ok()
                     && !ref_ptr.is_null()
                 {
                     let ref_val = take_pwstr(ref_ptr);
@@ -580,6 +756,8 @@ pub fn attach_tab_shield<F>(
 
 /// Rimuove il precedente script `document_start` (se presente) e registra quello aggiornato.
 pub fn update_tab_document_script(
+    tab_id: u64,
+    is_private: bool,
     webview: &ICoreWebView2,
     script_id_slot: &Arc<Mutex<Option<String>>>,
     engine: &ShieldEngine,
@@ -592,7 +770,7 @@ pub fn update_tab_document_script(
             }
         }
     }
-    let script = engine.build_document_start_script();
+    let script = engine.build_document_start_script(tab_id, is_private);
     let script_h = HSTRING::from(script);
     let slot = script_id_slot.clone();
     let script_cb = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
@@ -727,7 +905,10 @@ pub fn extract_host(url: &str) -> Option<String> {
     let authority = rest.split(['/', '?', '#']).next()?;
     let host_port = authority.rsplit('@').next().unwrap_or(authority);
     let host = if host_port.starts_with('[') {
-        host_port.split(']').next().unwrap_or(host_port)
+        match host_port.find(']') {
+            Some(i) => &host_port[..=i],
+            None => host_port,
+        }
     } else {
         host_port.split(':').next().unwrap_or(host_port)
     };

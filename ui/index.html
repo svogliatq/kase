@@ -7,8 +7,8 @@
 <style>html,body{background:#09090b;margin:0;}</style>
 <title>KASE</title>
 <script src="boot.js"></script>
-<link rel="stylesheet" href="style.css?rev=0604">
-<script src="scene.js?rev=0604" defer></script><script src="i18n.js?rev=0604" defer></script><script src="ui.js?rev=0604" defer></script>
+<link rel="stylesheet" href="style.css?rev=0605">
+<script src="scene.js?rev=0605" defer></script><script src="i18n.js?rev=0605" defer></script><script src="ui.js?rev=0605" defer></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true"><div><img src="logo.png" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
@@ -17,7 +17,7 @@
  <button id="logo" title="KASE · Home" aria-label="Home"><img src="logo.png" alt="KASE"></button>
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
- <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.6.4">0.6.4</button>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.6.5">0.6.5</button>
  <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive"></button>
  <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+K)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
@@ -67,8 +67,8 @@
    <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
-    <h3><img src="word.svg" alt="KASE"> <span>0.6.4</span></h3>
-    <p>Avvio istantaneo senza flash bianco, animazione d'apertura KASE Fluid solo GPU (~200 ms) e controllo qualità completo</p>
+    <h3><img src="word.svg" alt="KASE"> <span>0.6.5</span></h3>
+    <p>Release di blindatura: updater verificato SHA-256, isolamento Incognito, filtro iframe ads e avvio KASE Fluid</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
@@ -85,6 +85,8 @@
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
+    <h4>Blindatura Sicurezza, Privacy Incognito &amp; Stabilità (0.6.5)</h4>
+    <p>Aggiornamenti verificati esclusivamente sul repository ufficiale con controllo obbligatorio SHA-256 lato Rust e breakaway garantito. Rafforzati validazione OAuth per solo hostname, loopback rigoroso, shutdown ordinato, overlay anti-clamp e riattivazione SmartScreen. <strong>KASE Shield</strong> ora usa fast-return atomico, zero clonazioni sulle richieste, cache di header statici e filtro iframe tramite <code>Sec-Fetch-Dest</code>; eccezioni, contatori, seed e download in <em>Incognito</em> restano isolati e volatili in RAM. Rifiniti ricerca Impostazioni, <code>Ctrl+K</code>/<code>Ctrl+Shift+A</code>, popover lucchetto, persistenza immediata dello sfondo/outfit e avvio fluido anche con FPS <em>Off</em>.</p>
     <h4>Zero Flash Bianco &amp; Apertura KASE Fluid (0.6.4)</h4>
     <p>Eliminato il flash bianco all'avvio tramite creazione finestra nascosta con sfondo nativo <code>#09090b</code> (Win32 + WebView2 + primo stile inline) e reveal su <code>ui-ready</code> con fallback di sicurezza a 600 ms. Aggiunta animazione d'ingresso <strong>KASE Fluid</strong> solo GPU (~200 ms, non bloccante, scalata su <em>Velocità animazioni</em> e disattivabile).</p>
     <h4>Rifinitura Backup &amp; Auto-Updater 1-Clic (0.6.3)</h4>

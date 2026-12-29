@@ -162,14 +162,42 @@ if(![0,1,5,15].includes(sleepMins))sleepMins=5;
 let sleepExceptions=Array.isArray(read('sleepExceptions',[]))?read('sleepExceptions',[]):[];
 let shieldState={level:1,block3pCookies:true,hideCookieBanners:true,stripTrackingParams:true,antiFingerprint:true,exceptions:[],totalBlocked:0};
 const tabShieldCounts=new Map();
+const privateShieldExceptions=new Map();
 function normDomainClient(raw){
  let s=String(raw||'').trim().toLowerCase().replace(/^https?:\/\//,'').split('/')[0].split(':')[0].replace(/^\.+|\.+$/g,'').replace(/^www\./,'');
  if(!s||s.length>253||(!s.includes('.')&&s!=='localhost')||!/^[a-z0-9.-]+$/.test(s))return '';
  return s
 }
-function isShieldExcluded(host){
+function isHostInShieldList(list,h){
+ if(!h||!list)return false;
+ for(const ex of list){if(h===ex||h.endsWith('.'+ex))return true}
+ return false
+}
+function isShieldExcluded(host,tab=current){
  const h=normDomainClient(host);if(!h)return false;
- return (shieldState.exceptions||[]).some(ex=>h===ex||h.endsWith('.'+ex))
+ if(tab&&temporary(tab)&&tab.id){
+  const priv=privateShieldExceptions.get(tab.id);
+  if(priv&&isHostInShieldList(priv,h))return true
+ }
+ return isHostInShieldList(shieldState.exceptions||[],h)
+}
+function toggleShieldExceptionClient(host,turnShieldOn){
+ const h=normDomainClient(host);if(!h)return;
+ if(current&&temporary(current)&&current.id){
+  let set=privateShieldExceptions.get(current.id);
+  if(turnShieldOn){
+   if(set){for(const ex of [...set]){if(h===ex||h.endsWith('.'+ex))set.delete(ex)}}
+  }else{
+   if(!set){set=new Set();privateShieldExceptions.set(current.id,set)}
+   set.add(h)
+  }
+  return
+ }
+ if(turnShieldOn){
+  shieldState.exceptions=(shieldState.exceptions||[]).filter(x=>h!==x&&!h.endsWith('.'+x))
+ }else if(!(shieldState.exceptions||[]).includes(h)){
+  shieldState.exceptions=[...(shieldState.exceptions||[]),h].sort()
+ }
 }
 function stripTrackingParamsClient(raw){
  if(!shieldState.level||!shieldState.stripTrackingParams)return raw;
@@ -290,7 +318,7 @@ function closeTab(t){
  const i=tabs.indexOf(t);if(i<0)return;
  if(undo&&safeURL(t.url)&&!temporary(t))closed=[{url:t.url,title:t.title},...closed].slice(0,12);
  else if(!t.url&&t.returnUrl&&undo&&safeURL(t.returnUrl)&&!temporary(t))closed=[{url:t.returnUrl,title:t.returnTitle||hostname(t.returnUrl)},...closed].slice(0,12);
- closeEffect(t);send('close',t.id);tabs.splice(i,1);
+ closeEffect(t);tabShieldCounts.delete(t.id);privateShieldExceptions.delete(t.id);send('close',t.id);tabs.splice(i,1);deviceState();
  if(!tabs.length){const prevSaved=lastSaved;goHome(false);clearTimeout(snapTimer);snapTimer=0;if(!volatileHistory&&restoreOn&&prevSaved){lastSaved=prevSaved;try{localStorage.setItem('lastSession',prevSaved)}catch{}}return}
  if(current===t){current=tabs[Math.min(i,tabs.length-1)];showTab()}else renderTabs()
 }
@@ -393,7 +421,7 @@ function navigate(value){
    if(!add(false))return
  }
  // Invia subito l'IPC di navigazione a Rust (ms 0) prima di chiudere overlay/renderizzare.
- current.restoring=false;current.lazy=false;current.returnUrl='';current.returnTitle='';current.draft='';current.updates=false;current.url=url;current.issue=null;current.title=hostname(url);current.loading=true;
+ current.discarded=false;current.restoring=false;current.lazy=false;current.returnUrl='';current.returnTitle='';current.draft='';current.updates=false;current.url=url;current.issue=null;current.title=hostname(url);current.loading=true;
  send(current.compat?'compat':current.privateTab?'private':'go',current.id,url);
  if(modal.open)modal.close();
  hideFloat();
@@ -534,6 +562,7 @@ function lunaOutfitSrc(){return LUNA_OUTFITS[lunaOutfit]||'luna.webp'}
 function applyLunaOutfit(key){
  lunaOutfit=LUNA_OUTFITS[key]?key:'default';
  save('lunaOutfit',lunaOutfit);
+ document.documentElement.style.setProperty('--luna-outfit-url',`url("${lunaOutfitSrc()}")`);
  if(!hasCustomBg){
    const artEl=$('art');
    if(artEl){artEl.onerror=()=>{artEl.src='luna.webp'};artEl.src=lunaOutfitSrc()}
@@ -551,6 +580,7 @@ function applyLunaOutfit(key){
 }
 function applyCustomBg(has){
  hasCustomBg=!!has;
+ save('hasCustomBg',hasCustomBg);
  const root=document.documentElement;
  root.classList.toggle('has-custom-bg',hasCustomBg);
  const url=hasCustomBg?'custom-bg?t='+Date.now():lunaOutfitSrc();
@@ -646,7 +676,13 @@ function fpsLabel(mode){
 function syncFpsControls(){
  const idx=Math.max(0,FPS_STEPS.indexOf(fpsMode));
  for(const inp of document.querySelectorAll('.fpsRange'))inp.value=String(idx);
- for(const b of document.querySelectorAll('.fpsBadge'))b.textContent=fpsLabel(fpsMode)
+ for(const b of document.querySelectorAll('.fpsBadge'))b.textContent=fpsLabel(fpsMode);
+ const hairBox=$('hairToggle'),blinkBox=$('blinkToggle'),starsBox=$('starsToggle');
+ if(hairBox)hairBox.checked=motion&&hairOn;
+ if(blinkBox)blinkBox.checked=motion&&blink;
+ if(starsBox)starsBox.checked=motion&&shower;
+ if($('autoBlink'))$('autoBlink').checked=motion&&blink;
+ if($('showerToggle'))$('showerToggle').checked=motion&&shower
 }
 function setFpsMode(next,syncRust=true){
  const normMode=FPS_STEPS.includes(String(next||'').toLowerCase())?String(next).toLowerCase():'30';
@@ -766,18 +802,23 @@ function openSitePopover(anchorEl){
    parts.push(el('p',isHttps?t3('Connessione cifrata TLS/SSL attiva per questo dominio.','Encrypted TLS/SSL connection active for this domain.','Шифрованное соединение TLS/SSL активно.'):tr('HTTP без шифрования. Не вводи личные данные.'),'fine'));
  }
  if(host){
+   const shieldOff=shieldState.level===0;
    const excluded=isShieldExcluded(host);
    const shSwitch=check(
      t3('Shield attivo su questo sito','Shield active on this site','Shield активен на сайте'),
-     !excluded,
+     !shieldOff&&!excluded,
      on=>{
        send('shield-toggle-site',host,true);
-       if(on)shieldState.exceptions=shieldState.exceptions.filter(x=>x!==host);
-       else if(!shieldState.exceptions.includes(host))shieldState.exceptions=[...shieldState.exceptions,host].sort();
+       toggleShieldExceptionClient(host,on);
        updateShieldButton();
        dismissPanel()
      }
    );
+   const shInp=shSwitch.querySelector('input');
+   if(shInp&&shieldOff){
+     shInp.disabled=true;
+     shSwitch.title=t3('KASE Shield è disattivato globalmente','KASE Shield is disabled globally','KASE Shield отключён глобально')
+   }
    parts.push(group(shSwitch))
  }
  if(isHttps&&!temporary(current)){
@@ -1045,7 +1086,7 @@ for(const field of [$('address'),$('search')]){
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.query,#address,#suggest'))hideFloat()});
 document.addEventListener('focusin',e=>{if(!e.target.closest('.query,#address,#suggest'))hideFloat()});
 document.addEventListener('keydown',e=>{
- if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='k'){e.preventDefault();commands();return}
+ if((e.ctrlKey||e.metaKey)&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='k'){e.preventDefault();key('commands');return}
  if(e.key==='F5'||((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='r')){e.preventDefault();if(current?.url)key('reload');return}
  if(e.key==='Escape'){
     hideFloat();if(e.target.closest('#engines'))$('provider').focus()
@@ -1060,7 +1101,7 @@ document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea
 function clearTabBackdrop(){const b=$('tabBackdrop');if(b){b.hidden=true;b.onload=null;b.onerror=null;b.removeAttribute('src')}}
 function syncPanel(){
  if(!modal.open)return;
- const over=!!current?.url;
+ const over=!!current?.url&&!isCertIssue(current.issue);
  modal.classList.toggle('overSite',over);
  if(!over){clearTabBackdrop();send('panel-close');send('show',0);return}
  const x=modal.offsetLeft,y=modal.offsetTop;
@@ -1109,15 +1150,17 @@ function dialog(title,items,side=false,back=null,mode=''){
  if(title!==tr('История'))refreshHistory=null;
  hideFloat();
  const isSite=mode==='site';
- const isPopover=!isSite&&title===tr('Меню');
- const isHistory=!isSite&&title===tr('История');
- const isDrawer=!isSite&&!isPopover&&(side||isHistory);
+ const isPalette=mode==='palette';
+ const isPopover=!isSite&&!isPalette&&title===tr('Меню');
+ const isHistory=!isSite&&!isPalette&&title===tr('История');
+ const isDrawer=!isSite&&!isPalette&&!isPopover&&(side||isHistory);
  modal.classList.toggle('side',side&&!isSite);
  modal.classList.toggle('compact',isPopover);
  modal.classList.toggle('panel-site',isSite);
+ modal.classList.toggle('panel-palette',isPalette);
  modal.classList.toggle('panel-popover',isPopover);
  modal.classList.toggle('panel-drawer',isDrawer);
- modal.classList.toggle('panel-modal',!isSite&&!isPopover&&!isDrawer);
+ modal.classList.toggle('panel-modal',!isSite&&!isPalette&&!isPopover&&!isDrawer);
  if(!isSite){modal.style.removeProperty('--site-x');modal.style.removeProperty('--site-y')}
  $('heading').textContent=title;$('return').hidden=!back;$('return').onclick=back;
  box.replaceChildren(...items);box.scrollTop=0;
@@ -1137,7 +1180,7 @@ function dialog(title,items,side=false,back=null,mode=''){
 }
 function openPanel(heading,...items){dialog(heading,items)}
 let keepAddressFocus=false;
-modal.onclose=()=>{if(!modal.open){cancelPanelClose();modal.classList.remove('is-open','panel-site');modal.style.removeProperty('--site-x');modal.style.removeProperty('--site-y');clearTabBackdrop();const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;refreshHistory=null;send('panel-close',keepAddr?0:1);const hideForTls=isCertIssue(current.issue);if(!keepAddr)send('show',(!hideForTls&&current.url)?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
+modal.onclose=()=>{if(!modal.open){cancelPanelClose();modal.classList.remove('is-open','panel-site','panel-palette');modal.style.removeProperty('--site-x');modal.style.removeProperty('--site-y');clearTabBackdrop();const keepAddr=keepAddressFocus;keepAddressFocus=false;clearTimeout(transferTimer);pendingApply=null;refreshHistory=null;send('panel-close',keepAddr?0:1);const hideForTls=isCertIssue(current.issue);if(!keepAddr)send('show',(!hideForTls&&current.url)?current.id:0);updateMotion();if(prompts.size)showPrompt()}};
 window.addEventListener('resize',()=>{if(modal.open&&modal.classList.contains('panel-site'))modal.close()});
 $('dismiss').onclick=dismissPanel;
 modal.oncancel=e=>{e.preventDefault();dismissPanel()};
@@ -1171,7 +1214,7 @@ function shortcutList(back=null){
  const rows=quick.map(([title,url,key],i)=>row(title,()=>editQuick(i,reopenList),()=>{quick.splice(i,1);save('quick',quick);renderQuick();reopenList()},hostname(url),key||'globe'));
  dialog(tr('Быстрый доступ'),[...rows,quick.length<5?item('plus',tr('Добавить сайт'),()=>editQuick(undefined,reopenList)):el('p',tr('На главной можно закрепить пять сайтов.')),el('p',tr('Нажми на сайт, чтобы изменить название или ссылку.'))],true,back)
 }
-let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.4';
+let appVersion=document.querySelector('#updatesPage .headline h3 span')?.textContent?.trim()||'0.6.5';
 function syncVersion(v){
  if(!v)return;
  appVersion=String(v).trim();
@@ -1783,8 +1826,7 @@ function shieldPanel(){
        :t3('Disattiva Scudo su questo dominio','Disable Shield on this domain','Отключить Shield на этом сайте'),
      ()=>{
        send('shield-toggle-site',host,true);
-       if(excluded)shieldState.exceptions=shieldState.exceptions.filter(x=>x!==host);
-       else if(!shieldState.exceptions.includes(host))shieldState.exceptions=[...shieldState.exceptions,host].sort();
+       toggleShieldExceptionClient(host,excluded);
        updateShieldButton();
        shieldPanel()
      },
@@ -2156,6 +2198,9 @@ function settings(section=0){
  ];
  const [clockRows,theme,motionRows,home,shortcuts,cmd]=rows;
  const [effectsRow,speedRow,hairRow,blinkRow,starsRow,introRow,windRow]=[...motionRows.children];
+ const hairInp=hairRow.querySelector('input');if(hairInp)hairInp.id='hairToggle';
+ const blinkInp=blinkRow.querySelector('input');if(blinkInp)blinkInp.id='blinkToggle';
+ const starsInp=starsRow.querySelector('input');if(starsInp)starsInp.id='starsToggle';
  const [restore,engineRow]=[...home.children];
  const [accent,zoomRow,timeRow]=[...theme.children];
  const heading=txt=>el('h3',tr(txt));
@@ -2296,7 +2341,15 @@ function settings(section=0){
  query.oninput=()=>{
     const q=query.value.trim().toLowerCase();let first=-1;
     [...nav.children].forEach((b,i)=>{b.hidden=!keys[i].includes(q);if(!b.hidden&&first<0)first=i});
-    if(first>=0)choose(q?first:section);else sheet.replaceChildren(note('Ничего не найдено','No results'))
+    if(first>=0&&first<panels.length)choose(q?first:section);
+    else if(first===7){
+      [...nav.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(j===7)));
+      sheet.replaceChildren(
+        el('strong',titles[7],'categoryTitle'),
+        item('spark',t3('Aggiornamenti · KASE '+appVersion,'Updates · KASE '+appVersion,'Обновления · KASE '+appVersion),showUpdates,appVersion)
+      );
+      sheet.scrollTop=0;syncPanel()
+    }else sheet.replaceChildren(note('Ничего не найдено','No results'))
  };
  dialog(tr('Настроить'),[query,nav,sheet],true);choose(section>=0&&section<panels.length?section:0)
 
@@ -2382,7 +2435,8 @@ function importConfigJsonFile(){
          marks.push({url:u,title:String(m?.title||hostname(u)).slice(0,200)});
          if(marks.length>=2000)break
        }
-       save('marks',marks)
+       save('marks',marks);
+       render()
      }
      if(data.shield&&typeof data.shield==='object'){
        const sh={};
@@ -2398,7 +2452,7 @@ function importConfigJsonFile(){
        send('shield-set',sh);
        updateShieldButton()
      }
-     if(typeof data.lunaOutfit==='string'&&LUNA_OUTFITS[data.lunaOutfit]){
+     if(typeof data.lunaOutfit==='string'&&Object.hasOwn(LUNA_OUTFITS,data.lunaOutfit)){
        applyLunaOutfit(data.lunaOutfit)
      }
      const p=data.preferences;
@@ -2406,12 +2460,12 @@ function importConfigJsonFile(){
        if(['moon','ice','iris','rose'].includes(p.tone)){tone=p.tone;save('tone',tone)}
        if(['normal','large','close'].includes(p.zoom)){zoom=p.zoom;save('zoom',zoom)}
        if(typeof p.fpsMode==='string'){setFpsMode(p.fpsMode,true)}
-       if([0,5,10,30].includes(Number(p.discardMins))){discardMins=Number(p.discardMins);save('discardMins',discardMins);send('config-discard',discardMins)}
-       if([0,1,5,15].includes(Number(p.sleepMins))){sleepMins=Number(p.sleepMins);save('sleepMins',sleepMins)}
+       if(typeof p.discardMins==='number'&&[0,5,10,30].includes(p.discardMins)){discardMins=p.discardMins;save('discardMins',discardMins);send('config-discard',discardMins)}
+       if(typeof p.sleepMins==='number'&&[0,1,5,15].includes(p.sleepMins)){sleepMins=p.sleepMins;save('sleepMins',sleepMins)}
        if(Array.isArray(p.sleepExceptions)){sleepExceptions=[...new Set(p.sleepExceptions.map(normDomainClient).filter(Boolean))].sort();save('sleepExceptions',sleepExceptions)}
        send('config-sleep',sleepMins,sleepExceptions);
        if(['shrink','scroll'].includes(p.tabMode)){tabMode=p.tabMode;save('tabMode',tabMode);applyTabMode()}
-       if(typeof p.engine==='string'&&engines[p.engine]){engine=p.engine;save('engine',engine);engineState()}
+       if(typeof p.engine==='string'&&Object.hasOwn(engines,p.engine)){engine=p.engine;save('engine',engine);engineState()}
        if(typeof p.onlyHTTPS==='boolean'&&protection!=='2'){onlyHTTPS=p.onlyHTTPS;save('onlyHTTPS',onlyHTTPS);send(onlyHTTPS?'https-on':'https-off')}
        if(typeof p.effects==='boolean'){effects=p.effects;save('effects',effects)}
        if(['slow','normal','fast'].includes(p.speed)){speed=p.speed;save('speed',speed)}
@@ -2431,6 +2485,7 @@ function importConfigJsonFile(){
        appearance();applyHome();updateMotion();render();
        if(['it','en','ru'].includes(p.language)&&p.language!==language)changeLanguage(p.language)
      }
+     if(modal.open&&$('section0'))settings(0);
      notify(t3('Configurazione importata con successo','Configuration imported successfully','Настройки успешно импортированы'))
    }catch{
      notify(t3('File di configurazione JSON non valido','Invalid JSON configuration file','Некорректный JSON-файл настроек'))
@@ -2502,7 +2557,6 @@ function menu(){
  const rows=[
   item('plus',tr('Новая обычная вкладка'),()=>{modal.close();goHome(true)},'Ctrl+T'),
   item('mask',tr('Режим инкогнито'),()=>key('private'),'Ctrl+Shift+N'),
-  item('layers',tr('Управление вкладкой'),()=>tabTools(current)),
   item('command',tr('Быстрые команды'),()=>commands(false),'Ctrl+K'),
   item('folder',tr('Наборы вкладок'),tabSets,sessions.length||''),
   item('book',tr('Читать позже'),readLater,readQueue.length||''),
@@ -2514,7 +2568,8 @@ function menu(){
   item('shield',local('Разрешения сайтов','Site permissions'),devicePanel),item('note',tr('Заметки'),notes),item('tune',tr('Настроить'),()=>settings(0)),
   item('shield',tr('Приватность'),()=>settings(4)),item('spark',tr('Обновления'),showUpdates,appVersion)
  ];
- if(closed.length)rows.splice(3,0,item('reopen',tr('Вернуть вкладку'),reopen,'Ctrl+Shift+T'));
+ if(!isHome(current))rows.splice(2,0,item('layers',tr('Управление вкладкой'),()=>tabTools(current)));
+ if(closed.length)rows.splice(isHome(current)?2:3,0,item('reopen',tr('Вернуть вкладку'),reopen,'Ctrl+Shift+T'));
 
  dialog(tr('Меню'),rows,true)
 }
@@ -2536,6 +2591,7 @@ function pin(t){
  modal.close();renderTabs()
 }
 function duplicate(t){
+ if(isHome(t))return;
  if(!add(!!t.privateTab,!!t.updates,!!t.compat))return;
  if(t.url)navigate(t.url)
 }
@@ -2547,6 +2603,7 @@ function closeSeveral(group){
  button(tr('Закрыть (')+count+')',()=>{modal.close();for(const t of stable.filter(t=>t!==current))closeTab(t);if(stable.includes(current))closeTab(current)},'action primary'),button(tr('Отмена'),()=>modal.close()))
 }
 function tabTools(t){
+ if(isHome(t))return;
  const controls=el('div','','zoomBar'),z=button(t.zoom+'%',()=>send('zoom',t.id,100),'');
  z.id='zoomValue';z.dataset.tab=t.id;z.title=tr('Сбросить масштаб');
  const minus=button('',()=>send('zoom',t.id,Math.max(50,Math.round((t.zoom-10)/10)*10)),''),plus=button('',()=>send('zoom',t.id,Math.min(200,Math.round((t.zoom+10)/10)*10)),'');
@@ -2640,7 +2697,6 @@ function commands(tabsOnly=false){
   ['spark',t3('Cambia outfit Luna: Lace','Switch Luna outfit: Lace','Образ Луны: Lace'),()=>{applyLunaOutfit('lace');modal.close();notify('Outfit: Lace')},'Outfit'],
   ['spark',t3('Cambia outfit Luna: Choker','Switch Luna outfit: Choker','Образ Луны: Choker'),()=>{applyLunaOutfit('choker');modal.close();notify('Outfit: Choker')},'Outfit'],
   ['spark',t3('Cambia outfit Luna: Techwear','Switch Luna outfit: Techwear','Образ Луны: Techwear'),()=>{applyLunaOutfit('techwear');modal.close();notify('Outfit: Techwear')},'Outfit'],
-  ['copy',tr('Дублировать вкладку'),()=>{modal.close();duplicate(current)}],
   ['layers',tr('Все вкладки'),()=>commands(true),'Ctrl+Shift+A'],
   ['folder',tr('Наборы вкладок'),tabSets],['book',tr('Читать позже'),readLater,'Ctrl+Shift+B'],
   ['bookmark',tr('Закладки'),favorites,'Ctrl+Shift+O'],['recent',tr('История'),historyPanel,'Ctrl+H'],
@@ -2648,6 +2704,7 @@ function commands(tabsOnly=false){
   ['search',tr('Короткие команды поиска'),searchTips]
   );
   if(closed.length)choices.unshift(['reopen',tr('Вернуть вкладку'),()=>{modal.close();reopen()},'Ctrl+Shift+T']);
+  if(!isHome(current)&&tabs.includes(current))choices.unshift(['copy',tr('Дублировать вкладку'),()=>{modal.close();duplicate(current)}]);
   if(!isHome(current)&&tabs.includes(current))choices.unshift(['pin',current.pinned?tr('Открепить вкладку'):tr('Закрепить вкладку'),()=>pin(current)]);
   if(current.url)choices.unshift(['mute',current.muted?tr('Включить звук'):tr('Выключить звук'),()=>{toggleMute(current);modal.close()},'Ctrl+M']);
   tabs.forEach((t,i)=>choices.push(['globe',t.title||hostname(t.url),()=>{modal.close();current=t;showTab()},i<8?'Ctrl+'+(i+1):t3('Scheda','Tab','Вкладка'),t.url]));
@@ -2684,7 +2741,7 @@ function commands(tabsOnly=false){
    if(e.key==='Enter'){e.preventDefault();buttons[selected]?.click();return}
    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const n=buttons.length;if(n){selected=(selected+n+(e.key==='ArrowDown'?1:-1))%n;mark()}}
  };
- dialog(t3('Command Palette','Command Palette','Команды')+' · Ctrl+K',[f,list],false);refresh();f.focus()
+ dialog(onlyTabs?t3('Schede','Tabs','Вкладки')+' · Ctrl+Shift+A':t3('Comandi rapidi','Command Palette','Команды')+' · Ctrl+K',[f,list],false,null,'palette');refresh();f.focus()
 }
 function searchTips(){
  const rows=[el('p',tr('Введи короткую команду и запрос в адресную строку или на главной. Поиск откроется на выбранном сайте.'))];
@@ -2789,7 +2846,7 @@ function handleKaseMessage(msg){
    if(u&&add(false))navigate(u);
    return
  }
- if(op==='tab-preview-ready'){const seq=+msg.seq||0;if(!modal.open||!current?.url){clearTabBackdrop();send('panel-reveal',seq);return}const img=$('tabBackdrop');if(!img){send('panel-reveal',seq);return}let done=false;const reveal=()=>{if(done)return;done=true;if(!modal.open||!current?.url){clearTabBackdrop();return}img.hidden=false;requestAnimationFrame(()=>send('panel-reveal',seq))};img.onload=reveal;img.onerror=()=>{if(done)return;done=true;img.hidden=true;requestAnimationFrame(()=>send('panel-reveal',seq))};img.src='tab-preview?t='+(seq||Date.now());return}
+ if(op==='tab-preview-ready'){const seq=+msg.seq||0;if(!modal.open||!current?.url||isCertIssue(current.issue)){clearTabBackdrop();send('panel-reveal',seq);return}const img=$('tabBackdrop');if(!img){send('panel-reveal',seq);return}let done=false;const reveal=()=>{if(done)return;done=true;if(!modal.open||!current?.url||isCertIssue(current.issue)){clearTabBackdrop();return}img.hidden=false;requestAnimationFrame(()=>send('panel-reveal',seq))};img.onload=reveal;img.onerror=()=>{if(done)return;done=true;img.hidden=true;requestAnimationFrame(()=>send('panel-reveal',seq))};img.src='tab-preview?t='+(seq||Date.now());return}
  if(op==='import-browsers'){
    detectedBrowsers=Array.isArray(msg.browsers)?msg.browsers:[];
    if(modal.open&&$('importList')){
@@ -2805,7 +2862,7 @@ function handleKaseMessage(msg){
  }
  if(op==='app-version'){
    syncVersion(msg.version);
-   if(typeof msg.hasCustomBg==='boolean')applyCustomBg(msg.hasCustomBg);
+   if(typeof msg.hasCustomBg==='boolean'&&msg.hasCustomBg!==hasCustomBg)applyCustomBg(msg.hasCustomBg);
    if(typeof msg.autostart==='boolean'){
      login=msg.autostart;
      const c=$('loginToggle');if(c){c.checked=login;c.disabled=!bridge}
@@ -2870,7 +2927,9 @@ function handleKaseMessage(msg){
  if(op==='tab-discarded'){
    const dt=tabs.find(t=>t.id===+msg.id);
    if(!dt)return;
-   dt.discarded=true;dt.lazy=true;dt.loading=false;dt.restoring=false;dt.back=false;dt.next=false;
+   tabShieldCounts.delete(dt.id);privateShieldExceptions.delete(dt.id);
+   dt.discarded=true;dt.lazy=true;dt.loading=false;dt.restoring=false;dt.back=false;dt.next=false;dt.media=0;dt.mediaOrigin='';dt.issue=null;dt.zoom=100;dt.muted=false;
+   deviceState();
    if(dt===current){
      const alt=tabs.find(t=>t!==dt&&!t.url&&!t.updates)||tabs.find(t=>t!==dt&&!t.discarded);
      if(alt){current=alt;showTab()}
@@ -2894,8 +2953,8 @@ function handleKaseMessage(msg){
    return
  }
  if(op==='window-active'){refreshDefault();return}
- if(op==='window-occluded'){winOccluded=!!msg.occluded;document.documentElement.dataset.winActive=(!winOccluded&&winFocused)?'1':'0';updateMotion();clock();return}
- if(op==='window-focused'){winFocused=!!msg.focused;document.documentElement.dataset.winActive=(!winOccluded&&winFocused)?'1':'0';updateMotion();clock();return}
+ if(op==='window-occluded'){winOccluded=!!msg.occluded;document.documentElement.dataset.winActive=(!winOccluded&&winFocused)?'1':'0';updateMotion();clock();if(!winOccluded&&winFocused&&modal.open&&$('fileList'))requestTransfers();return}
+ if(op==='window-focused'){winFocused=!!msg.focused;document.documentElement.dataset.winActive=(!winOccluded&&winFocused)?'1':'0';updateMotion();clock();if(!winOccluded&&winFocused&&modal.open&&$('fileList'))requestTransfers();return}
  if(op==='ask'){prompts.set(String(msg.seq),{tab:+msg.tab,kind:+msg.kind,origin:msg.origin});showPrompt();return}
  if(op==='overlay-perm-answer'){answerOverlayPerm(msg.seq,!!msg.allow,!!msg.keep);return}
  if(op==='overlay-suggest-close'){closeHints();$('address').blur();return}
@@ -2941,6 +3000,7 @@ function handleKaseMessage(msg){
      try{for(const [k,v] of Object.entries(preservedBeforeClear))if(v!==null)localStorage.setItem(k,v)}catch{}
      preservedBeforeClear=null;
    }
+   tabShieldCounts.clear();privateShieldExceptions.clear();
    rules=[];save('devices',[]);clearing=false;tabs=[];closed=[];visits=[];searches=[];save('searches',[]);save('visits',visits);lastSaved='';save('lastSession',null);goHome(false);
    openPanel(tr('Данные сайтов'),el('p',tr('Данные удалены.')));return
  }
@@ -2959,6 +3019,7 @@ function handleKaseMessage(msg){
  if(op==='blocked'){tab.loading=false;tab.restoring=false;render();if(tab===current&&!modal.open)requestHTTPS(msg.url||'');return}
  if(op==='crashed'){
    if(!tab.url)return;
+   tabShieldCounts.delete(tab.id);privateShieldExceptions.delete(tab.id);
    if(tab.id===lastNormal)lastNormal=id+1;
    tab.id=++id;
    Object.assign(tab,{issue:{crashed:true},loading:false,restoring:false,back:false,next:false,muted:false,zoom:100});
@@ -3077,18 +3138,30 @@ send('memory-'+savingMode);send('tray-'+language);
 document.addEventListener('visibilitychange',()=>{clock();updateMotion()});
 window.addEventListener('blur',()=>{if(!current?.url&&!current?.updates){winFocused=false;document.documentElement.dataset.winActive='0';updateMotion();clock()}});
 window.addEventListener('focus',()=>{winFocused=true;document.documentElement.dataset.winActive=(!winOccluded&&winFocused)?'1':'0';updateMotion();clock()});
-appearance();resume();engineState();renderQuick();
+appearance();applyLunaOutfit(lunaOutfit);if(read('hasCustomBg',false))applyCustomBg(true);resume();engineState();renderQuick();
 if(cleanupFailure)notify(tr('Не удалось очистить сохранённую сессию'));
 send('ready');
-requestAnimationFrame(()=>requestAnimationFrame(()=>{
- send('ui-ready');
+requestAnimationFrame(()=>{
+ const root=document.documentElement;
  if(effects&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
-   const root=document.documentElement;
    root.classList.add('kase-enter');
    const mult=speed==='fast'?0.72:speed==='slow'?1.4:1;
-   setTimeout(()=>root.classList.remove('kase-enter'),Math.ceil(260*mult))
+   const centerEl=$('center');
+   let done=false;
+   let timer=0;
+   const finish=()=>{
+     if(done)return;
+     done=true;
+     clearTimeout(timer);
+     root.classList.remove('kase-enter');
+     if(centerEl)centerEl.removeEventListener('animationend',onEnd)
+   };
+   const onEnd=e=>{if(e.target===centerEl)finish()};
+   if(centerEl)centerEl.addEventListener('animationend',onEnd);
+   timer=setTimeout(finish,Math.ceil(450*mult))
  }
-}));
+ requestAnimationFrame(()=>send('ui-ready'))
+});
 if(bridge){
  setTimeout(()=>{autoUpdateSilent=true;send('update-check')},6000)
 }

@@ -142,8 +142,8 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 .item span{flex:1;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
 .item small{white-space:nowrap}
 .item.highlight{box-shadow:inset 0 0 0 1px rgba(var(--glow),.38);background:rgba(var(--glow),.13);color:var(--accent)}
-#panel:not(.side):has(.highlight){width:min(570px,95vw);max-height:76vh}
-#body:has(.highlight)>.list{overflow:auto;flex-shrink:1;scrollbar-width:thin}
+#panel.panel-palette{width:min(570px,95vw);max-height:76vh}
+#panel.panel-palette #body>.list{overflow:auto;flex-shrink:1;scrollbar-width:thin}
 #panel:has(.trust){width:min(442px,95vw)}
 #body:has(.trust){gap:13px}
 .trust{position:relative;overflow:hidden;border:1px solid #ffffff1f;border-radius:16px;display:flex;flex-direction:column;align-items:center;padding:20px 19px 19px;gap:10px;text-align:center;background:radial-gradient(ellipse at 50% 6%,rgba(var(--glow),.25),transparent 58%),linear-gradient(180deg,#12131e,#0b0b10)}
@@ -398,7 +398,7 @@ textarea{width:100%;height:min(53vh,510px);resize:none;line-height:1.6}
 .emptyFiles{text-align:center;padding:35px 0}
 .fileError{color:#ffb5ad}
 .stylePreview{position:relative;isolation:isolate;overflow:hidden;border-radius:14px;height:176px;background:radial-gradient(ellipse at 75% 65%,rgba(var(--glow),.19),transparent 65%),#050507;border:1px solid #ffffff15;display:flex;flex-direction:column;justify-content:center;align-items:center;padding-left:47%;gap:13px}
-.stylePreview:before{content:'';position:absolute;inset:0 40% 0 0;background:url(luna.webp) center 20%/cover;mask-image:linear-gradient(to right,#000 65%,transparent);z-index:-1}
+.stylePreview:before{content:'';position:absolute;inset:0 40% 0 0;background:var(--luna-outfit-url,url(luna.webp)) center 20%/cover;mask-image:linear-gradient(to right,#000 65%,transparent);z-index:-1}
 :root[data-zoom=large] .stylePreview:before{background-size:120%}
 :root[data-zoom=close] .stylePreview:before{background-size:145%}
 .stylePreview img{width:63%}
@@ -661,9 +661,9 @@ body.hasPage #suggest:not([hidden]){animation:none!important;transform:none!impo
 :root.scene-paused #meteors{display:none!important}
 :root.scene-paused #meteors,
 :root.scene-paused #meteors *,
-:root.scene-paused main *,
-:root.scene-paused main *::before,
-:root.scene-paused main *::after{animation-play-state:paused!important}
+:root.scene-paused:not(.kase-enter) main *,
+:root.scene-paused:not(.kase-enter) main *::before,
+:root.scene-paused:not(.kase-enter) main *::after{animation-play-state:paused!important}
 .fpsRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
 .fpsRow .fpsBadge{font-size:12px;font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums;background:rgba(var(--glow),.12);border:1px solid rgba(var(--glow),.28);border-radius:999px;padding:2px 9px;min-width:48px;text-align:center}
 .fpsRangeWrap{grid-column:1 / -1;display:flex;align-items:center;gap:8px}
