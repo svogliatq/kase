@@ -1,7 +1,14 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
 use serde_json::{json, Value};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SitePermEntry {
+    pub microphone: Option<bool>,
+    pub camera: Option<bool>,
+}
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -17,6 +24,12 @@ pub struct AppConfig {
     pub shield_exceptions: Vec<String>,
     pub shield_total_blocked: u64,
     pub oled_black: bool,
+    pub download_dir: String,
+    pub ask_where_to_save: bool,
+    pub auto_update: bool,
+    pub secure_dns: bool,
+    pub last_update_check_ms: u64,
+    pub site_permissions: HashMap<String, SitePermEntry>,
 }
 
 impl Default for AppConfig {
@@ -33,7 +46,13 @@ impl Default for AppConfig {
             anti_fingerprint: true,
             shield_exceptions: Vec::new(),
             shield_total_blocked: 0,
-            oled_black: false,
+            oled_black: true,
+            download_dir: String::new(),
+            ask_where_to_save: false,
+            auto_update: true,
+            secure_dns: false,
+            last_update_check_ms: 0,
+            site_permissions: HashMap::new(),
         }
     }
 }
@@ -93,6 +112,144 @@ pub fn normalize_domain(raw: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+pub fn normalize_download_dir(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty()
+        || s.len() > 500
+        || s.chars().any(|c| c.is_control() || c == '"')
+    {
+        return String::new();
+    }
+    s.to_string()
+}
+
+pub fn normalize_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https://", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http://", r)
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.is_empty()
+        || authority.len() > 255
+        || authority.contains('@')
+        || authority.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return None;
+    }
+    let host_only = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(i) => &authority[..=i],
+            None => return None,
+        }
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    if host_only.is_empty() {
+        return None;
+    }
+    if scheme == "http://" && !matches!(host_only, "localhost" | "127.0.0.1" | "[::1]") {
+        return None;
+    }
+    Some(format!("{scheme}{authority}"))
+}
+
+pub fn parse_perm_state(raw: &str) -> Option<Option<bool>> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow" => Some(Some(true)),
+        "deny" => Some(Some(false)),
+        "ask" | "default" => Some(None),
+        _ => None,
+    }
+}
+
+pub fn perm_state_str(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "allow",
+        Some(false) => "deny",
+        None => "ask",
+    }
+}
+
+pub fn site_permissions_json(map: &HashMap<String, SitePermEntry>) -> Value {
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let items: Vec<Value> = keys
+        .into_iter()
+        .filter_map(|origin| {
+            let entry = map.get(origin)?;
+            if entry.microphone.is_none() && entry.camera.is_none() {
+                return None;
+            }
+            Some(json!({
+                "origin": origin,
+                "mic": perm_state_str(entry.microphone),
+                "camera": perm_state_str(entry.camera)
+            }))
+        })
+        .collect();
+    Value::Array(items)
+}
+
+fn parse_site_permissions(v: &Value) -> HashMap<String, SitePermEntry> {
+    let mut out = HashMap::new();
+    let Some(obj) = v.get("sitePermissions").and_then(|x| x.as_object()) else {
+        return out;
+    };
+    for (raw_origin, entry_val) in obj {
+        if out.len() >= 256 {
+            break;
+        }
+        let Some(origin) = normalize_origin(raw_origin) else {
+            continue;
+        };
+        let mic = entry_val
+            .get("mic")
+            .or_else(|| entry_val.get("microphone"))
+            .and_then(|x| x.as_str())
+            .and_then(parse_perm_state)
+            .flatten();
+        let cam = entry_val
+            .get("camera")
+            .and_then(|x| x.as_str())
+            .and_then(parse_perm_state)
+            .flatten();
+        if mic.is_some() || cam.is_some() {
+            out.insert(
+                origin,
+                SitePermEntry {
+                    microphone: mic,
+                    camera: cam,
+                },
+            );
+        }
+    }
+    out
+}
+
+fn serialize_site_permissions(map: &HashMap<String, SitePermEntry>) -> Value {
+    let mut out = serde_json::Map::new();
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    for origin in keys.into_iter().take(256) {
+        if let Some(entry) = map.get(origin) {
+            if entry.microphone.is_some() || entry.camera.is_some() {
+                out.insert(
+                    origin.clone(),
+                    json!({
+                        "mic": perm_state_str(entry.microphone),
+                        "camera": perm_state_str(entry.camera)
+                    }),
+                );
+            }
+        }
+    }
+    Value::Object(out)
 }
 
 fn parse_domain_list(v: &Value, key: &str) -> Vec<String> {
@@ -165,6 +322,28 @@ pub fn load_config(data_root: &Path) -> AppConfig {
         .get("oledBlack")
         .and_then(|x| x.as_bool())
         .unwrap_or(def.oled_black);
+    let download_dir = v
+        .get("downloadDir")
+        .and_then(|x| x.as_str())
+        .map(normalize_download_dir)
+        .unwrap_or(def.download_dir);
+    let ask_where_to_save = v
+        .get("askWhereToSave")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(def.ask_where_to_save);
+    let auto_update = v
+        .get("autoUpdate")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(def.auto_update);
+    let secure_dns = v
+        .get("secureDns")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(def.secure_dns);
+    let last_update_check_ms = v
+        .get("lastUpdateCheckMs")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let site_permissions = parse_site_permissions(&v);
 
     AppConfig {
         fps,
@@ -179,13 +358,17 @@ pub fn load_config(data_root: &Path) -> AppConfig {
         shield_exceptions,
         shield_total_blocked,
         oled_black,
+        download_dir,
+        ask_where_to_save,
+        auto_update,
+        secure_dns,
+        last_update_check_ms,
+        site_permissions,
     }
 }
 
 pub fn save_config(data_root: &Path, cfg: &AppConfig) -> bool {
-    let _ = fs::create_dir_all(data_root);
     let dst = data_root.join("config.json");
-    let tmp = data_root.join("config.json.tmp");
     let payload = json!({
         "fps": normalize_fps(&cfg.fps),
         "discardMins": normalize_discard_mins(cfg.discard_mins),
@@ -199,17 +382,15 @@ pub fn save_config(data_root: &Path, cfg: &AppConfig) -> bool {
         "shieldExceptions": cfg.shield_exceptions,
         "shieldTotalBlocked": cfg.shield_total_blocked,
         "oledBlack": cfg.oled_black,
+        "downloadDir": normalize_download_dir(&cfg.download_dir),
+        "askWhereToSave": cfg.ask_where_to_save,
+        "autoUpdate": cfg.auto_update,
+        "secureDns": cfg.secure_dns,
+        "lastUpdateCheckMs": cfg.last_update_check_ms,
+        "sitePermissions": serialize_site_permissions(&cfg.site_permissions),
     });
     let Ok(serialized) = serde_json::to_string_pretty(&payload) else {
         return false;
     };
-    if fs::write(&tmp, serialized).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    if fs::rename(&tmp, &dst).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    true
+    crate::win_util::atomic_write_file(&dst, serialized.as_bytes())
 }

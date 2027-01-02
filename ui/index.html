@@ -7,8 +7,8 @@
 <style>html,body{background:var(--bg-root,#09090b);margin:0;}</style>
 <title>KASE</title>
 <script src="boot.js"></script>
-<link rel="stylesheet" href="style.css?rev=0700">
-<script src="scene.js?rev=0700" defer></script><script src="i18n.js?rev=0700" defer></script><script src="ui.js?rev=0700" defer></script>
+<link rel="stylesheet" href="style.css?rev=0701">
+<script src="scene.js?rev=0701" defer></script><script src="i18n.js?rev=0701" defer></script><script src="ui.js?rev=0701" defer></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true"><div><img src="logo.png" alt="" width="96" height="96"><img src="word.svg" alt="" width="310" height="59"></div></div>
@@ -17,7 +17,8 @@
  <button id="logo" title="KASE · Home" aria-label="Home"><img src="logo.png" alt="KASE"></button>
  <div id="tabs"></div><button id="addTab" data-i="plus" title="Nuova scheda (Ctrl+T)"></button>
  <div id="drag"></div>
- <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.7.0">0.7.0</button>
+ <button id="versionTab" data-i="spark" title="Aggiornamenti di KASE" aria-label="Aggiornamenti KASE 0.7.1">0.7.1</button>
+ <button id="updateReadyBtn" data-i="reload" title="Riavvia per aggiornare" aria-label="Riavvia per aggiornare" hidden><span>Riavvia per aggiornare</span></button>
  <button id="tabLayout" data-i="tabfit" title="Stile schede: Adattive"></button>
  <button id="palette" data-i="command" title="Comandi rapidi (Ctrl+K)"></button><button id="switch" data-i="layers" title="Cerca tra le schede (Ctrl+Shift+A)"></button>
  <div class="sep"></div>
@@ -25,15 +26,15 @@
  </div>
  <nav>
  <button id="back" data-i="back" title="Indietro (Alt+←)"></button><button id="next" data-i="next" title="Avanti (Alt+→)"></button><button id="reload" data-i="reload" title="Ricarica (Ctrl+R)"></button>
- <form id="urlForm"><span id="status" data-i="globe"></span><button type="button" id="certChip" hidden></button><input id="address" aria-label="Barra degli indirizzi" placeholder="Cerca o inserisci un indirizzo" autocomplete="off" spellcheck="false" maxlength="8000"><button type="button" id="scale" title="Zoom" hidden></button><button type="button" id="star" data-i="star" title="Aggiungi ai preferiti (Ctrl+D)"></button></form>
- <button id="netHelp" title="Verifica la connessione a YouTube" data-i="tune" hidden></button><button id="privacy" data-i="shield" title="Privacy"></button>
- <div class="sep"></div><button id="extensionsBtn" data-i="puzzle" title="Estensioni" aria-label="Estensioni"></button><button id="downloads" data-i="download" title="Download (Ctrl+J)" aria-label="Download" hidden></button><button id="favorites" data-i="bookmark" title="Preferiti (Ctrl+Shift+O)"></button><button id="recents" data-i="recent" title="Cronologia (Ctrl+H)"></button><button id="settings" data-i="menu" title="Menu"></button>
+ <form id="urlForm"><span id="status" data-i="globe"></span><button type="button" id="certChip" hidden></button><input id="address" aria-label="Barra degli indirizzi" placeholder="Cerca o inserisci un indirizzo" autocomplete="off" spellcheck="false" maxlength="8000"><div id="urlActions"><button type="button" id="scale" title="Zoom" hidden></button><button type="button" id="privacy" data-i="shield" title="KASE Shield"></button><button type="button" id="star" data-i="star" title="Aggiungi ai preferiti (Ctrl+D)"></button></div></form>
+ <button id="netHelp" title="Verifica la connessione a YouTube" data-i="tune" hidden></button>
+ <div class="sep"></div><button id="extensionsBtn" data-i="puzzle" title="Estensioni" aria-label="Estensioni"></button><button id="downloads" title="Download (Ctrl+J)" aria-label="Download"><svg class="dlRingSvg" viewBox="0 0 24 24" aria-hidden="true"><circle class="dlTrack" cx="12" cy="12" r="9.5"></circle><circle class="dlArc" cx="12" cy="12" r="9.5"></circle><path class="dlArrow" d="M12 7.2v7.2m-3.2-3 3.2 3.2 3.2-3.2M8.4 16.6h7.2"></path></svg><span class="dlWarnBadge" aria-hidden="true" hidden>!</span></button><button id="favorites" data-i="bookmark" title="Preferiti (Ctrl+Shift+O)"></button><button id="recents" data-i="recent" title="Cronologia (Ctrl+H)"></button><button id="settings" data-i="menu" title="Menu"></button>
  </nav>
 </header>
 <div id="suggest" role="listbox" aria-label="Suggerimenti" class="float" hidden></div>
 <img id="tabBackdrop" alt="" hidden>
 <main>
- <div id="visual"><div id="portrait"><img decoding="async" fetchpriority="high" id="art" src="luna.webp" draggable="false" alt="Ragazza bionda su uno sfondo stellato"><canvas id="actor" aria-hidden="true" hidden></canvas>
+ <div id="visual"><div id="portrait"><img decoding="async" fetchpriority="high" id="art" draggable="false" alt="Personaggio della pagina iniziale"><canvas id="actor" aria-hidden="true" hidden></canvas>
  <svg id="locks" aria-hidden="true" viewBox="0 0 1254 1254" fill="white">
   <path d="M1253 673 Q1291 690 1337 688 Q1290 693 1253 674 M1253 682 Q1281 695 1324 699 Q1281 698 1253 684
   M1253 709 Q1280 730 1316 741 Q1280 732 1253 710 M1253 716 C1287 744 1337 778 1377 791 Q1310 792 1253 750
@@ -51,8 +52,8 @@
  <section id="center">
  <h1><img src="word.svg" alt="KASE"></h1>
  <div class="query">
- <form id="searchForm"><button id="provider" type="button" title="Scegli motore di ricerca" aria-haspopup="true" aria-expanded="false"><span data-i="search"></span><span data-i="chev"></span></button>
- <input id="search" aria-label="Ricerca" placeholder="Inserisci una ricerca o un sito web" maxlength="8000" autocomplete="off" spellcheck="false"><button id="submit" type="submit" data-i="go" title="Vai"></button></form>
+ <form id="searchForm"><button id="provider" type="button" title="Scegli motore di ricerca" aria-haspopup="true" aria-expanded="false"><span id="providerIcon" data-i="search"></span><span id="bangChip" hidden></span><span data-i="chev"></span></button>
+ <input id="search" aria-label="Ricerca" placeholder="Inserisci una ricerca o un sito web" maxlength="8000" autocomplete="off" spellcheck="false"><button id="searchPalette" type="button" title="Comandi rapidi (Ctrl+K)" aria-label="Comandi rapidi">Ctrl+K</button><button id="submit" type="submit" data-i="go" title="Vai"></button></form>
  <div id="engines" class="float" hidden></div>
 
  </div>
@@ -61,18 +62,21 @@
  <footer><button id="motion" title="Metti in pausa l'animazione"></button><div class="controls"><button id="homeUpdateBadge" hidden title="Aggiornamento disponibile"></button><button id="later" data-i="book" title="Leggi più tardi (Ctrl+Shift+B)"></button><button id="notes" data-i="note" title="Blocco note"></button><button id="homeSettings" data-i="gear" title="Impostazioni" aria-label="Impostazioni"></button><button id="custom" data-i="tune" title="Personalizza la pagina iniziale">Personalizza</button></div></footer>
 </main>
 <section id="tlsErrorPage" aria-label="Connessione non sicura" hidden></section>
+<section id="downloadsPage" aria-label="Download" tabindex="-1" hidden></section>
 <section id="updatesPage" aria-label="Aggiornamenti" tabindex="-1" hidden>
  <div class="releaseWrap">
   <div class="releaseTop"><h2>Aggiornamenti</h2><button id="leaveRelease" data-i="home">Torna alla home</button></div>
   <div class="cover">
-   <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true"></canvas>
+   <canvas id="sampleEyes" width="1180" height="640" aria-hidden="true" hidden></canvas>
+   <div class="updatesNovaWrap" aria-hidden="true"><div class="updatesNovaStage"><img id="updatesNovaPreview" class="updatesNovaImg" src="avatars/nova.webp" alt="Nova" draggable="false" decoding="async"><img id="updatesNovaEyesLock" class="updatesNovaEyesLock" src="avatars/nova.webp" alt="" draggable="false" decoding="async"><img id="updatesNovaBlink" class="updatesNovaBlink" alt="" draggable="false" decoding="async" hidden></div></div>
    <div class="headline">
     <span class="installed" data-i="check">Installato</span>
-    <h3><img src="word.svg" alt="KASE"> <span>0.7.0</span></h3>
-    <p>Bianco e Nero ↔ Modalità Colore, Colore personalizzato (riquadro 2D + barra arcobaleno), Nero puro OLED, Sfondi Home, Posizione Home (Destra / Sinistra Mirror / Centro Minimal), Icone siti in bianco e nero, Icone rapide e Favicon native</p>
+    <h3><img src="word.svg" alt="KASE"> <span>0.7.1</span></h3>
+    <p>Auto-updater silenzioso in background, download stile Brave con anello di progresso OLED ed ETA, bypass certificati di sessione, loghi motori SVG con lista rapida ! e card occhi Nova</p>
     <button id="playBlink" data-i="play">Anteprima battito</button>
    </div>
   </div>
+  <div id="updatesSystemBar" class="sysBar" aria-label="Stato KASE"></div>
   <div class="channel">
     <div>
       <h3>Aggiorna direttamente da KASE</h3>
@@ -86,6 +90,8 @@
   <div class="changes">
    <div>
     <h3 data-i="spark">Novità</h3>
+    <h4>Auto-Updater Silenzioso, Download Stile Brave, Bypass Certificati &amp; Nova OLED (0.7.1)</h4>
+    <p><strong>Auto-updater silenzioso in background</strong> (stile Brave/Chrome): controllo periodico con verifica <code>SHA-256</code> e header PE, staging senza interruzioni, badge <em>Riavvia per aggiornare</em>, swap sicuro alla chiusura e toggle dedicato in Impostazioni. <strong>Download stile Brave</strong>: icona sempre visibile con anello di progresso circolare OLED, calcolo <strong>ETA</strong> su media mobile, stato <em>Finalizzazione...</em> al 100%, azione <em>Mostra nella cartella</em> con icona cartella, cartella predefinita personalizzabile e toggle <em>Chiedi dove salvare</em> (<code>Ctrl+J</code> / <code>Esc</code>). <strong>Bypass certificati TLS/SSL di sessione</strong> dentro <em>Avanzate</em> con indicatore discreto <em>Non sicuro</em> e nuovo toggle <strong>DNS sicuro (DoH Cloudflare 1.1.1.1)</strong> in <em>Scudo &amp; Privacy</em>. <strong>Ricerca e Home</strong>: loghi SVG monocromatici nel selettore e dropdown dei 6 motori, intercettazione bang (<code>!yt</code>, <code>!gh</code>, <code>!w</code>, <code>!r</code>) con lista rapida digitando <code>!</code>, favicon native WebView2 con fallback <code>&lt;link rel="icon"&gt;</code> e sottodomini a colori nitidi, drag-and-swap 1-a-1 su <code>#quick</code>, binding automatico di Nova su <em>Posizione Home</em> e nuova card occhi di Nova in <code>kase://updates</code> con capelli sempre animati e <em>Anteprima battito</em> su click.</p>
     <h4>Estetica, Personalizzazione &amp; Favicon Native (0.7.0)</h4>
     <p><strong>Bianco e Nero</strong> predefinito ↔ <strong>Modalità Colore</strong> in <em>Impostazioni → Aspetto</em>: lo sfondo personalizzato passa istantaneamente tra scala di grigi e colori pieni senza ricaricarlo, mentre le favicon e le icone rapide restano a colori con l'opzione dedicata <strong>Icone siti in bianco e nero</strong>. Nuovo <strong>Colore personalizzato</strong> compatto (riquadro 2D + barra arcobaleno, preset rapidi, <code>#HEX</code> validato, contrasto testo automatico e <em>Tinta barre e pannelli</em>) e toggle indipendente <strong>Nero puro OLED</strong> (<code>#000000</code> reale senza aloni o grigi lavati, persistito anche su Win32/WebView2 per zero flash all'avvio). Scelta <strong>Sfondo Home</strong> tra <em>Luna</em>, <em>Immagine</em> e <em>Colore / Gradiente</em> (0% CPU/GPU), <strong>Posizione Home</strong> (<em>Destra</em>, <em>Sinistra (Mirror)</em>, <em>Centro (Minimal)</em>) e <strong>icone personalizzate</strong> (<em>Automatica</em>, <em>Immagine</em> ≤ 96×96, <em>Testo / Emoji</em>) sui siti rapidi, tutto incluso nel backup JSON con <strong>backup anti-perdita sessione</strong>. Rimossa completamente la richiesta esterna per le favicon: ora arrivano in modo nativo via <code>ICoreWebView2_15</code> (cache locale solo fuori da Incognito/cronologia volatile), con nomi download univoci, strip di <code>?si=</code> mirato solo a GET su YouTube/Spotify e rifiniture <code>scene.js</code>.</p>
     <h4>Blindatura Sicurezza, Privacy Incognito &amp; Stabilità (0.6.5)</h4>
@@ -121,10 +127,7 @@
     <label class="line" for="autoBlink">Battito di ciglia nella home<input id="autoBlink" type="checkbox"></label>
    </div>
   </div>
-  <details class="previous"><summary>KASE 0.3.3 <span>Estensioni MV3, Audit Globale e Risparmio RAM</span></summary><p>Estensioni Chromium MV3 con gestione live, importazione selettiva, risparmio memoria WebView2 escludendo audio in background, OAuth/Cloudflare fix, ciclo focus HWND e controllo runtime Evergreen.</p></details>
-  <details class="previous"><summary>KASE 0.2.3 <span>Importatore, Favicon e Schede Adattive</span></summary><p>Google predefinito, lingua automatica, importazione multi-browser con parser SNSS, favicon reali con cache su disco e barra schede adattiva.</p></details>
-  <details class="previous"><summary>KASE 0.1.0 <span>Prima release Rust + WebView2</span></summary><p>Host nativo in Rust con scudo K, bordi Windows 11, scorciatoie globali, fullscreen video HTML5, IPC JSON, Solo HTTPS sincrono, SmartScreen attivo e animazioni a 120–144Hz.</p></details>
-  <details class="previous"><summary>Roadmap 0.4.x <span>In arrivo</span></summary><p>Mini-player YouTube floating (PiP), selettore personaggi Nuova Scheda, tray icon con avvio automatico e installer KASE-Setup.exe.</p></details>
+  <details class="previous"><summary>KASE 0.4.2 <span>Prima release pubblica Rust + WebView2 su GitHub</span></summary><p>Host nativo in Rust con WebView2, overlay trasparente per permessi e suggerimenti, importatore estensioni MV3, Solo HTTPS sincrono, SmartScreen attivo e ottimizzazione Zero-Lag Gaming.</p></details>
  </div>
 </section>
 <dialog id="panel" aria-labelledby="heading"><div class="top"><button id="return" data-i="back" title="Indietro" hidden></button><h2 id="heading"></h2><button id="dismiss" data-i="x" title="Chiudi"></button></div><div id="body"></div></dialog>

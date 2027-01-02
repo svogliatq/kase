@@ -222,6 +222,7 @@ mod imp {
         fn GetWindowPlacement(hwnd: Handle, lpwndpl: *mut WindowPlacement) -> i32;
         fn ShowWindow(hwnd: Handle, n_cmd_show: i32) -> i32;
         fn IsZoomed(hwnd: Handle) -> i32;
+        fn IsIconic(hwnd: Handle) -> i32;
         fn GetDpiForWindow(hwnd: Handle) -> u32;
         fn FillRect(hdc: Handle, rc: *const Rect, brush: Handle) -> i32;
         fn InvalidateRect(hwnd: Handle, rc: *const Rect, erase: i32) -> i32;
@@ -255,6 +256,57 @@ mod imp {
         fn GlobalSize(hmem: Handle) -> usize;
         fn GlobalLock(hmem: Handle) -> *mut c_void;
         fn GlobalUnlock(hmem: Handle) -> i32;
+        fn MoveFileExW(existing_file: *const u16, new_file: *const u16, flags: u32) -> i32;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+    /// Sostituzione atomica sicura su Windows (zero finestra di perdita file con remove_file).
+    pub fn atomic_write_file(path: &super::Path, data: &[u8]) -> bool {
+        use std::io::Write;
+        use std::os::windows::ffi::OsStrExt;
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        if super::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let tmp_path = parent.join(format!("{fname}.tmp.{}", std::process::id()));
+        let wrote = (|| -> std::io::Result<()> {
+            let mut f = super::fs::File::create(&tmp_path)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if wrote.is_err() {
+            let _ = super::fs::remove_file(&tmp_path);
+            return false;
+        }
+        let src_w: Vec<u16> = tmp_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            ) != 0
+        };
+        if !ok {
+            let _ = super::fs::remove_file(&tmp_path);
+        }
+        ok
     }
 
     static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
@@ -266,10 +318,18 @@ mod imp {
     static DARK_BRUSH: AtomicIsize = AtomicIsize::new(0);
     static APPCOMMAND_CB: OnceLock<Mutex<Option<Arc<dyn Fn(u8) + Send + Sync + 'static>>>> =
         OnceLock::new();
+    static POWER_RESUME_CB: OnceLock<Mutex<Option<Arc<dyn Fn() + Send + Sync + 'static>>>> =
+        OnceLock::new();
 
+    const WM_SIZE: u32 = 0x0005;
+    const SIZE_RESTORED: usize = 0;
     const WM_ERASEBKGND: u32 = 0x0014;
     const WM_NCCALCSIZE: u32 = 0x0083;
     const WM_NCHITTEST: u32 = 0x0084;
+    const WM_NCACTIVATE: u32 = 0x0086;
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const PBT_APMRESUMESUSPEND: usize = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
     const WM_APPCOMMAND: u32 = 0x0319;
     const APPCOMMAND_BROWSER_BACKWARD: u16 = 1;
     const APPCOMMAND_BROWSER_FORWARD: u16 = 2;
@@ -278,6 +338,29 @@ mod imp {
     pub fn set_appcommand_handler<F: Fn(u8) + Send + Sync + 'static>(f: F) {
         if let Ok(mut guard) = APPCOMMAND_CB.get_or_init(|| Mutex::new(None)).lock() {
             *guard = Some(Arc::new(f));
+        }
+    }
+
+    pub fn set_power_resume_handler<F: Fn() + Send + Sync + 'static>(f: F) {
+        if let Ok(mut guard) = POWER_RESUME_CB.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = Some(Arc::new(f));
+        }
+    }
+
+    fn fire_power_resume() {
+        let cb = POWER_RESUME_CB
+            .get()
+            .and_then(|m| m.try_lock().ok().and_then(|g| g.clone()));
+        if let Some(f) = cb {
+            f();
+        }
+    }
+
+    pub fn invalidate_hwnd(hwnd: isize) {
+        if hwnd != 0 {
+            unsafe {
+                let _ = InvalidateRect(hwnd as Handle, std::ptr::null(), 0);
+            }
         }
     }
 
@@ -308,6 +391,13 @@ mod imp {
         lparam: isize,
     ) -> isize {
         match msg {
+            WM_NCACTIVATE => {
+                // Evita il micro-flash di 1 frame del bordo non-client di Windows 11 al tasto destro
+                // sull'icona in taskbar / Jump List / perdita focus.
+                if IsIconic(hwnd) == 0 {
+                    return 1;
+                }
+            }
             WM_ERASEBKGND => {
                 let mut rc = Rect::default();
                 if GetClientRect(hwnd, &mut rc) != 0 {
@@ -387,6 +477,16 @@ mod imp {
                             return HTBOTTOM;
                         }
                     }
+                }
+            }
+            WM_POWERBROADCAST => {
+                if wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND {
+                    fire_power_resume();
+                }
+            }
+            WM_SIZE => {
+                if wparam == SIZE_RESTORED {
+                    fire_power_resume();
                 }
             }
             WM_APPCOMMAND => {
@@ -1015,6 +1115,239 @@ mod imp {
             exited
         }
     }
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const FOLDERID_DOWNLOADS: Guid = Guid {
+        data1: 0x374D_E290,
+        data2: 0x123F,
+        data3: 0x4565,
+        data4: [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
+    };
+
+    #[repr(C)]
+    struct BrowseInfoW {
+        hwnd_owner: Handle,
+        pidl_root: *const c_void,
+        psz_display_name: *mut u16,
+        lpsz_title: *const u16,
+        ul_flags: u32,
+        lpfn: *const c_void,
+        l_param: isize,
+        i_image: i32,
+    }
+
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: u32,
+        hwnd_owner: Handle,
+        h_instance: Handle,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: *const c_void,
+        lp_template_name: *const u16,
+        pv_reserved: *mut c_void,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const Guid,
+            dw_flags: u32,
+            h_token: Handle,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+        fn SHBrowseForFolderW(lpbi: *mut BrowseInfoW) -> *mut c_void;
+        fn SHGetPathFromIDListW(pidl: *const c_void, psz_path: *mut u16) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(pv: *mut c_void);
+        fn CoInitializeEx(pv_reserved: *const c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+    }
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
+    const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
+    const BIF_USENEWUI: u32 = 0x0050;
+    const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+
+    fn wide_to_string(ptr: *const u16, max_len: usize) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        unsafe {
+            let mut len = 0usize;
+            while len < max_len && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            String::from_utf16_lossy(slice)
+        }
+    }
+
+    pub fn default_downloads_dir() -> std::path::PathBuf {
+        let mut raw_ptr: *mut u16 = std::ptr::null_mut();
+        let hr = unsafe {
+            SHGetKnownFolderPath(
+                &FOLDERID_DOWNLOADS,
+                0,
+                std::ptr::null_mut(),
+                &mut raw_ptr,
+            )
+        };
+        if hr >= 0 && !raw_ptr.is_null() {
+            let s = wide_to_string(raw_ptr, 4096);
+            unsafe {
+                CoTaskMemFree(raw_ptr as *mut c_void);
+            }
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return std::path::PathBuf::from(trimmed);
+            }
+        }
+        std::env::var_os("USERPROFILE")
+            .map(|p| std::path::PathBuf::from(p).join("Downloads"))
+            .unwrap_or_else(std::env::temp_dir)
+    }
+
+    struct ComInitGuard(bool);
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    pub fn pick_folder_dialog(hwnd: isize, title: &str) -> Option<std::path::PathBuf> {
+        let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) };
+        let _com = ComInitGuard(hr == 0 || hr == 1);
+        let w_title: Vec<u16> = OsStr::new(title).encode_wide().chain(Some(0)).collect();
+        let mut display = [0u16; 260];
+        let mut bi = BrowseInfoW {
+            hwnd_owner: hwnd as Handle,
+            pidl_root: std::ptr::null(),
+            psz_display_name: display.as_mut_ptr(),
+            lpsz_title: w_title.as_ptr(),
+            ul_flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_USENEWUI,
+            lpfn: std::ptr::null(),
+            l_param: 0,
+            i_image: 0,
+        };
+        let pidl = unsafe { SHBrowseForFolderW(&mut bi) };
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path_buf = [0u16; 1024];
+        let ok = unsafe { SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr()) };
+        unsafe {
+            CoTaskMemFree(pidl);
+        }
+        if ok == 0 {
+            return None;
+        }
+        let path_str = wide_to_string(path_buf.as_ptr(), path_buf.len());
+        let trimmed = path_str.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(std::path::PathBuf::from(trimmed))
+        }
+    }
+
+    pub fn save_file_dialog(
+        hwnd: isize,
+        initial_dir: &super::Path,
+        default_name: &str,
+    ) -> Option<std::path::PathBuf> {
+        let mut file_buf = [0u16; 1024];
+        let name_wide: Vec<u16> = OsStr::new(default_name).encode_wide().collect();
+        let copy_len = name_wide.len().min(file_buf.len().saturating_sub(1));
+        file_buf[..copy_len].copy_from_slice(&name_wide[..copy_len]);
+
+        let dir_wide: Vec<u16> = initial_dir
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let filter_wide: Vec<u16> = OsStr::new("Tutti i file\0*.*\0\0")
+            .encode_wide()
+            .collect();
+
+        let mut ofn = OpenFileNameW {
+            l_struct_size: size_of::<OpenFileNameW>() as u32,
+            hwnd_owner: hwnd as Handle,
+            h_instance: std::ptr::null_mut(),
+            lpstr_filter: filter_wide.as_ptr(),
+            lpstr_custom_filter: std::ptr::null_mut(),
+            n_max_cust_filter: 0,
+            n_filter_index: 1,
+            lpstr_file: file_buf.as_mut_ptr(),
+            n_max_file: file_buf.len() as u32,
+            lpstr_file_title: std::ptr::null_mut(),
+            n_max_file_title: 0,
+            lpstr_initial_dir: if dir_wide.len() > 1 {
+                dir_wide.as_ptr()
+            } else {
+                std::ptr::null()
+            },
+            lpstr_title: std::ptr::null(),
+            flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            n_file_offset: 0,
+            n_file_extension: 0,
+            lpstr_def_ext: std::ptr::null(),
+            l_cust_data: 0,
+            lpfn_hook: std::ptr::null(),
+            lp_template_name: std::ptr::null(),
+            pv_reserved: std::ptr::null_mut(),
+            dw_reserved: 0,
+            flags_ex: 0,
+        };
+        let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+        if ok == 0 {
+            return None;
+        }
+        let path_str = wide_to_string(file_buf.as_ptr(), file_buf.len());
+        let trimmed = path_str.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(std::path::PathBuf::from(trimmed))
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1044,9 +1377,52 @@ mod imp {
     pub fn set_oled_black_flag(_on: bool) {}
     pub fn set_oled_black(_hwnd: *mut core::ffi::c_void, _on: bool) {}
     pub fn set_appcommand_handler<F: Fn(u8) + Send + Sync + 'static>(_f: F) {}
+    pub fn set_power_resume_handler<F: Fn() + Send + Sync + 'static>(_f: F) {}
+    pub fn invalidate_hwnd(_hwnd: isize) {}
+    pub fn default_downloads_dir() -> std::path::PathBuf {
+        std::env::var_os("USERPROFILE")
+            .map(|p| std::path::PathBuf::from(p).join("Downloads"))
+            .unwrap_or_else(std::env::temp_dir)
+    }
+    pub fn pick_folder_dialog(_hwnd: isize, _title: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+    pub fn save_file_dialog(
+        _hwnd: isize,
+        _initial_dir: &super::Path,
+        _default_name: &str,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
     pub fn install_borderless_subclass(_hwnd: *mut core::ffi::c_void) {}
     pub fn get_fullscreen_size() -> Option<(u32, u32)> {
         None
+    }
+    pub fn atomic_write_file(path: &super::Path, data: &[u8]) -> bool {
+        use std::io::Write;
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        let _ = super::fs::create_dir_all(parent);
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let tmp = parent.join(format!("{fname}.tmp.{}", std::process::id()));
+        let wrote = (|| -> std::io::Result<()> {
+            let mut f = super::fs::File::create(&tmp)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if wrote.is_err() {
+            let _ = super::fs::remove_file(&tmp);
+            return false;
+        }
+        if super::fs::rename(&tmp, path).is_err() {
+            let _ = super::fs::remove_file(&tmp);
+            return false;
+        }
+        true
     }
     pub fn set_fullscreen_frame(_hwnd: *mut core::ffi::c_void, _on: bool) -> Option<(u32, u32)> {
         None
@@ -1055,16 +1431,19 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 pub use imp::{
-    clamp_window_state, create_hglobal_istream, get_fullscreen_size, install_borderless_subclass,
-    pump_win32_messages, read_com_istream_limited, read_hglobal_istream, set_appcommand_handler,
-    set_fullscreen_frame, set_oled_black, set_oled_black_flag, set_window_cloaked,
-    show_error_dialog, trim_working_set_safe, wait_pid_exit_with_pump, JobGuard,
+    atomic_write_file, clamp_window_state, create_hglobal_istream, default_downloads_dir,
+    get_fullscreen_size, install_borderless_subclass, invalidate_hwnd, pick_folder_dialog,
+    pump_win32_messages, read_com_istream_limited, read_hglobal_istream, save_file_dialog,
+    set_appcommand_handler, set_fullscreen_frame, set_oled_black, set_oled_black_flag,
+    set_power_resume_handler, set_window_cloaked, show_error_dialog, trim_working_set_safe,
+    wait_pid_exit_with_pump, JobGuard,
 };
 
 #[cfg(not(target_os = "windows"))]
 pub use imp::{
-    clamp_window_state, get_fullscreen_size, install_borderless_subclass, pump_win32_messages,
-    set_appcommand_handler, set_fullscreen_frame, set_oled_black, set_oled_black_flag,
-    set_window_cloaked, show_error_dialog, trim_working_set_safe, wait_pid_exit_with_pump,
-    JobGuard,
+    atomic_write_file, clamp_window_state, default_downloads_dir, get_fullscreen_size,
+    install_borderless_subclass, invalidate_hwnd, pick_folder_dialog, pump_win32_messages,
+    save_file_dialog, set_appcommand_handler, set_fullscreen_frame, set_oled_black,
+    set_oled_black_flag, set_power_resume_handler, set_window_cloaked, show_error_dialog,
+    trim_working_set_safe, wait_pid_exit_with_pump, JobGuard,
 };

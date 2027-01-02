@@ -1,8 +1,8 @@
 [package]
 name = "kase"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
-description = "KASE 0.7.0 — Estetica, Personalizzazione (Bianco e Nero / Colore / OLED) e Favicon Native"
+description = "KASE 0.7.1 — Rifiniture UI/UX, Icone #quick Nitide, Drag-and-Swap, Toast Annulla e Sync Overlay"
 
 [dependencies]
 http = "1"

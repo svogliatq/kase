@@ -37,7 +37,15 @@ try {
     return '#' + toHex(adj(r)) + toHex(adj(g)) + toHex(adj(b));
   };
 
-  const oledBlack = rd('oledBlack', false) === true;
+  const DEFAULT_HOME = {
+    homePos: 'left',
+    bgMode: 'avatar',
+    activeAvatar: 'nova',
+    oledBlack: true,
+    bgGradient: { style: 'solid', c1: '#000000', c2: '#000000', preset: 'obsidian' }
+  };
+  const novaInit = rd('v071_nova_init', false) === true;
+  const oledBlack = novaInit ? (rd('oledBlack', DEFAULT_HOME.oledBlack) === true) : true;
   const colorMode = rd('colorMode', false) === true;
   const rawAccent = rd('customAccent', '');
   const customAccent = (typeof rawAccent === 'string' && hexRe.test(rawAccent)) ? rawAccent.toLowerCase() : '';
@@ -46,9 +54,16 @@ try {
   const tone = ['moon', 'ice', 'iris', 'rose'].includes(rawTone) ? rawTone : 'moon';
   const hasCustomBg = rd('hasCustomBg', false) === true;
   const rawBgMode = rd('bgMode', null);
-  const bgMode = ['luna', 'custom', 'color'].includes(rawBgMode)
-    ? rawBgMode
-    : (hasCustomBg ? 'custom' : 'luna');
+  const normBgMode = rawBgMode === 'luna' ? 'avatar' : rawBgMode;
+  const bgMode = !novaInit
+    ? 'avatar'
+    : (['avatar', 'custom', 'color'].includes(normBgMode)
+      ? normBgMode
+      : (hasCustomBg ? 'custom' : DEFAULT_HOME.bgMode));
+  const rawAvatar = rd('activeAvatar', DEFAULT_HOME.activeAvatar);
+  const activeAvatar = !novaInit
+    ? 'nova'
+    : (rawAvatar === 'nova' ? 'nova' : 'nova');
   const monoFavicons = rd('monoFavicons', false) === true;
   const showHomeSearch = rd('showHomeSearch', true) !== false;
   const rawZoom = rd('zoom', 'normal');
@@ -57,12 +72,16 @@ try {
   const corner = ['tr', 'tl', 'br', 'bl'].includes(rawCorner) ? rawCorner : 'tr';
   const rawSearchSize = rd('searchSize', 'normal');
   const searchSize = ['small', 'normal', 'large'].includes(rawSearchSize) ? rawSearchSize : 'normal';
-  const rawHomePos = rd('homePos', 'right');
-  const homePos = rawHomePos === 'bottom' ? 'right' : (['right', 'left', 'center'].includes(rawHomePos) ? rawHomePos : 'right');
+  const rawHomePos = rd('homePos', null);
+  const homePos = !novaInit
+    ? 'left'
+    : (rawHomePos === 'bottom'
+      ? 'right'
+      : (['right', 'left', 'center'].includes(rawHomePos) ? rawHomePos : DEFAULT_HOME.homePos));
   const rawGrad = rd('bgGradient', null);
-  const gStyle = (rawGrad && rawGrad.style === 'solid') ? 'solid' : 'gradient';
-  const gC1 = (rawGrad && typeof rawGrad.c1 === 'string' && hexRe.test(rawGrad.c1)) ? rawGrad.c1.toLowerCase() : '#16161d';
-  const gC2 = (rawGrad && typeof rawGrad.c2 === 'string' && hexRe.test(rawGrad.c2)) ? rawGrad.c2.toLowerCase() : '#050507';
+  const gStyle = rawGrad ? (rawGrad.style === 'solid' ? 'solid' : 'gradient') : DEFAULT_HOME.bgGradient.style;
+  const gC1 = (rawGrad && typeof rawGrad.c1 === 'string' && hexRe.test(rawGrad.c1)) ? rawGrad.c1.toLowerCase() : DEFAULT_HOME.bgGradient.c1;
+  const gC2 = (rawGrad && typeof rawGrad.c2 === 'string' && hexRe.test(rawGrad.c2)) ? rawGrad.c2.toLowerCase() : DEFAULT_HOME.bgGradient.c2;
   const homeBg = gStyle === 'solid'
     ? gC1
     : `linear-gradient(135deg, ${gC1} 0%, ${gC2} 100%)`;
@@ -102,6 +121,8 @@ try {
   root.dataset.monoFavicons = monoFavicons ? '1' : '0';
   root.dataset.ambient = (colorMode && ambientTint && !oledBlack) ? '1' : '0';
   root.dataset.bgMode = bgMode;
+  root.dataset.avatarKind = bgMode === 'avatar' ? 'v3' : 'none';
+  root.dataset.avatarId = bgMode === 'avatar' ? activeAvatar : '';
   root.dataset.homeLight = homeLight ? '1' : '0';
   root.dataset.homePos = homePos;
   root.dataset.homeSearch = showHomeSearch ? '1' : '0';

@@ -29,42 +29,84 @@ include!(concat!(env!("OUT_DIR"), "/embedded_ui.rs"));
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use http::Response;
 use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Controller2, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2Controller2, ICoreWebView2Deferral,
+    ICoreWebView2DownloadOperation, ICoreWebView2Environment,
     ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2PermissionRequestedEventArgs,
     ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2PermissionRequestedEventHandler,
     ICoreWebView2Profile4, ICoreWebView2Profile7, ICoreWebView2_12, ICoreWebView2_13,
-    ICoreWebView2_15, ICoreWebView2_3, ICoreWebView2_8,
+    ICoreWebView2_14, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4,
+    ICoreWebView2_8,
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
-    COREWEBVIEW2_COLOR, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_JPEG,
+    COREWEBVIEW2_COLOR,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL,
+    COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_FAILED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN,
+    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_JPEG,
     COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
     COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
-    BrowserExtensionRemoveCompletedHandler, CapturePreviewCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
-    FocusChangedEventHandler, GetFaviconCompletedHandler,
+    BrowserExtensionRemoveCompletedHandler, BytesReceivedChangedEventHandler,
+    CapturePreviewCompletedHandler, ClearServerCertificateErrorActionsCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler,
+    DownloadStartingEventHandler, FaviconChangedEventHandler,
+    FocusChangedEventHandler, GetCookiesCompletedHandler, GetFaviconCompletedHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
+    ServerCertificateErrorDetectedEventHandler,
     SetPermissionStateCompletedHandler, SourceChangedEventHandler,
-    StatusBarTextChangedEventHandler, TrySuspendCompletedHandler,
+    StateChangedEventHandler, StatusBarTextChangedEventHandler, TrySuspendCompletedHandler,
     ZoomFactorChangedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PCWSTR};
@@ -86,7 +128,7 @@ use wry::{
 const TOOLBAR_HEIGHT: f64 = 94.0;
 const MAX_IPC_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CUSTOM_BG_BYTES: usize = 2 * 1024 * 1024;
-const BROWSER_ARGS_BASE: &str = "--process-per-site --renderer-process-limit=6 --disk-cache-size=104857600 --media-cache-size=52428800 --disable-features=msWebOOUI,msPdfOOUI --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --disable-metrics --disable-metrics-reporting --no-pings";
+const BROWSER_ARGS_BASE: &str = "--disk-cache-size=104857600 --media-cache-size=52428800 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --safebrowsing-disable-download-protection --disable-component-update --disable-domain-reliability --disable-sync --disable-breakpad --disable-crash-reporter --disable-metrics --disable-metrics-reporting --no-pings";
 
 #[derive(Debug)]
 enum IpcEvent {
@@ -109,8 +151,166 @@ struct PendingPermission {
     deferral: Option<ICoreWebView2Deferral>,
 }
 
+struct DeferralGuard(Option<ICoreWebView2Deferral>);
+
+impl Drop for DeferralGuard {
+    fn drop(&mut self) {
+        if let Some(def) = self.0.take() {
+            unsafe {
+                let _ = def.Complete();
+            }
+        }
+    }
+}
+
+struct ActiveDownload {
+    op: ICoreWebView2DownloadOperation,
+    bytes_token: i64,
+    state_token: i64,
+    scope: u64,
+}
+
 thread_local! {
     static PENDING_PERMS: RefCell<HashMap<u64, PendingPermission>> = RefCell::new(HashMap::new());
+    static ACTIVE_DOWNLOADS: RefCell<HashMap<u64, ActiveDownload>> = RefCell::new(HashMap::new());
+}
+
+fn remove_active_download(dl_id: u64) {
+    let removed = ACTIVE_DOWNLOADS.with(|cell| cell.borrow_mut().remove(&dl_id));
+    if let Some(ad) = removed {
+        unsafe {
+            let _ = ad.op.remove_BytesReceivedChanged(ad.bytes_token);
+            let _ = ad.op.remove_StateChanged(ad.state_token);
+        }
+    }
+}
+
+fn direct_downloads_map() -> &'static Mutex<HashMap<u64, (u64, Arc<AtomicBool>)>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, (u64, Arc<AtomicBool>)>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cancel_active_download(dl_id: u64) -> bool {
+    let mut cancelled = false;
+    let op_opt = ACTIVE_DOWNLOADS.with(|cell| cell.borrow().get(&dl_id).map(|ad| ad.op.clone()));
+    if let Some(op) = op_opt {
+        if unsafe { op.Cancel().is_ok() } {
+            cancelled = true;
+        }
+    }
+    if let Ok(mut dmap) = direct_downloads_map().lock() {
+        if let Some((_, flag)) = dmap.remove(&dl_id) {
+            flag.store(true, Ordering::Relaxed);
+            cancelled = true;
+        }
+    }
+    cancelled
+}
+
+fn cancel_all_active_downloads() {
+    let removed: Vec<ActiveDownload> = ACTIVE_DOWNLOADS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        map.drain().map(|(_, v)| v).collect()
+    });
+    for ad in removed {
+        unsafe {
+            let _ = ad.op.Cancel();
+            let _ = ad.op.remove_BytesReceivedChanged(ad.bytes_token);
+            let _ = ad.op.remove_StateChanged(ad.state_token);
+        }
+    }
+    if let Ok(mut dmap) = direct_downloads_map().lock() {
+        for (_, (_, flag)) in dmap.drain() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn is_download_handle_active(dl_id: u64) -> bool {
+    let in_com = ACTIVE_DOWNLOADS.with(|cell| cell.borrow().contains_key(&dl_id));
+    if in_com {
+        return true;
+    }
+    direct_downloads_map()
+        .lock()
+        .ok()
+        .map(|m| m.contains_key(&dl_id))
+        .unwrap_or(false)
+}
+
+fn cleanup_active_downloads_for_scope(scope: u64) {
+    if scope == 0 {
+        return;
+    }
+    let removed: Vec<ActiveDownload> = ACTIVE_DOWNLOADS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let keys: Vec<u64> = map
+            .iter()
+            .filter(|(_, ad)| ad.scope == scope)
+            .map(|(k, _)| *k)
+            .collect();
+        keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+    });
+    for ad in removed {
+        unsafe {
+            let _ = ad.op.Cancel();
+            let _ = ad.op.remove_BytesReceivedChanged(ad.bytes_token);
+            let _ = ad.op.remove_StateChanged(ad.state_token);
+        }
+    }
+    if let Ok(mut dmap) = direct_downloads_map().lock() {
+        let keys: Vec<u64> = dmap
+            .iter()
+            .filter(|(_, (sc, _))| *sc == scope)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in keys {
+            if let Some((_, flag)) = dmap.remove(&k) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+fn interrupt_reason_label(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> String {
+    let s = match reason {
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => "Annullato",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => "In pausa",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN => "Interrotto alla chiusura",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED => "Errore di rete",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT => "Timeout di rete",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED => "Rete disconnessa",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN => "Server non raggiungibile",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST => "Richiesta non valida",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => "Disco pieno",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED => "Accesso negato",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG => "Nome file troppo lungo",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE => "File troppo grande",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS => "Bloccato (sicurezza)",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR => "File bloccato",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY => "Bloccato da policy",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED => "Verifica sicurezza fallita",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT => "File incompleto",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH => "Checksum non valido",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_FAILED => "Errore scrittura file",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED => "Errore del server",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE => "Intervallo non supportato",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT => "Contenuto non valido",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED => "Non autorizzato",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM => "Errore certificato server",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN => "Accesso vietato (403)",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE => "Risposta imprevista",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH => "Dimensione errata",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT => "Redirect bloccato",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED => "Processo download arrestato",
+        _ => "Download interrotto",
+    };
+    s.to_string()
+}
+
+fn favicon_inflight_map() -> &'static Mutex<HashMap<String, Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn drain_pending_perms(filter_tab: Option<u64>) {
@@ -142,6 +342,21 @@ struct DownloadItem {
     total: u64,
     path: PathBuf,
     name: String,
+    reason: String,
+    url: String,
+    hist_id: u64,
+}
+
+#[derive(Clone)]
+struct DownloadHistoryEntry {
+    id: u64,
+    filename: String,
+    path: String,
+    url: String,
+    total_bytes: u64,
+    state: u8, // 1 = completato, 2 = interrotto/annullato
+    interrupt_reason: String,
+    timestamp_ms: u64,
 }
 
 struct TabView {
@@ -163,6 +378,10 @@ struct TabView {
     suspended: bool,
     suspend_pending: bool,
     has_media_grant: bool,
+    has_rendered_content: bool,
+    cert_bad: bool,
+    cert_bypassed: bool,
+    pending_cert_err: Option<(String, String, i64)>,
     shield_script_id: Arc<Mutex<Option<String>>>,
 }
 
@@ -184,7 +403,12 @@ struct KaseApp {
     overlay_size: (u32, u32),
     overlay_anchor: Option<(i32, i32, u32)>,
     overlay_tone: String,
+    overlay_accent: String,
+    overlay_motion: bool,
     overlay_theme_dirty: bool,
+    overlay_show_seq: u64,
+    overlay_pending_reveal: Option<u64>,
+    overlay_suspend_gen: Arc<AtomicU64>,
     overlay_shown_at: Instant,
     tabs: HashMap<u64, TabView>,
     active_tab: u64,
@@ -202,12 +426,20 @@ struct KaseApp {
     was_maximized_before_fs: bool,
     only_https: Arc<AtomicBool>,
     protection_level: Arc<AtomicU8>,
-    block_scripts: bool,
-    memory_mode: u8, // 0 = off, 1 = 5 min, 2 = 1 min
     mem_tick_enabled: Arc<AtomicBool>,
     trim_gen: Arc<AtomicU64>,
     last_normal_rect: Option<(i32, i32, u32, u32)>,
     app_config: config::AppConfig,
+    site_perms: Arc<RwLock<HashMap<String, config::SitePermEntry>>>,
+    cert_allowlist: Arc<RwLock<HashSet<String>>>,
+    download_dir_cfg: Arc<RwLock<String>>,
+    ask_where_to_save: Arc<AtomicBool>,
+    auto_update_enabled: Arc<AtomicBool>,
+    last_update_check_ms: Arc<AtomicU64>,
+    update_check_inflight: Arc<AtomicBool>,
+    bg_updater_started: bool,
+    last_crash_reload: HashMap<u64, Instant>,
+    main_hwnd: Arc<AtomicIsize>,
     shield: Arc<shield::ShieldEngine>,
     ui_dir: PathBuf,
     data_root: PathBuf,
@@ -222,6 +454,8 @@ struct KaseApp {
     perm_seq: Arc<AtomicU64>,
     dl_seq: Arc<AtomicU64>,
     downloads: Arc<Mutex<Vec<DownloadItem>>>,
+    downloads_history: Vec<DownloadHistoryEntry>,
+    downloads_hist_seq: u64,
     fav_cache: Arc<favicon_cache::FaviconCache>,
     volatile_history: Arc<AtomicBool>,
     shutting_down: Arc<AtomicBool>,
@@ -231,7 +465,9 @@ struct KaseApp {
     window_shown: bool,
     saved_maximized: bool,
     pending_launch_urls: Vec<String>,
-    verified_update: Option<(String, String)>,
+    verified_update: Option<(String, String, String)>,
+    staged_update: Option<updater::StagedUpdate>,
+    update_apply_launched: bool,
 }
 
 impl KaseApp {
@@ -255,6 +491,7 @@ impl KaseApp {
         // Pulizia residui di sessioni temporanee precedenti prima di inizializzare WebView2.
         let _ = fs::remove_dir_all(data_root.join("Private"));
         let _ = fs::remove_dir_all(data_root.join("CompatTcp"));
+        updater::cleanup_old_update_artifacts(&data_root);
 
         // Timer leggero ogni 30s per mettere in risparmio memoria (WebView2 Low + TrySuspend) le schede inattive.
         let mem_tick_enabled = Arc::new(AtomicBool::new(
@@ -275,6 +512,10 @@ impl KaseApp {
             }
         });
 
+        // Sincronizza DNS-over-HTTPS (DoH) in EBWebView\Local State prima dell'avvio di WebView2:
+        // Chromium/WebView2 legge `dns_over_https` da Local State (non dai flag CLI).
+        sync_webview2_doh_local_state(&data_root, app_config.secure_dns);
+
         // Evita il timeout WPAD auto-proxy (500–2500ms) su reti domestiche senza proxy manuale/PAC.
         let no_proxy = if has_windows_manual_proxy() {
             ""
@@ -288,6 +529,8 @@ impl KaseApp {
         let initial_custom_bg = fs::read(data_root.join("custom_bg.webp"))
             .ok()
             .filter(|b| is_valid_webp(b) && b.len() <= MAX_CUSTOM_BG_BYTES);
+
+        let (downloads_history, downloads_hist_seq) = load_downloads_history(&data_root);
 
         Self {
             window: None,
@@ -307,7 +550,12 @@ impl KaseApp {
             overlay_size: (380, 68),
             overlay_anchor: None,
             overlay_tone: "moon".to_string(),
+            overlay_accent: String::new(),
+            overlay_motion: true,
             overlay_theme_dirty: false,
+            overlay_show_seq: 0,
+            overlay_pending_reveal: None,
+            overlay_suspend_gen: Arc::new(AtomicU64::new(0)),
             overlay_shown_at: Instant::now(),
             tabs: HashMap::new(),
             active_tab: 0,
@@ -327,12 +575,20 @@ impl KaseApp {
             was_maximized_before_fs: false,
             only_https: Arc::new(AtomicBool::new(true)),
             protection_level: Arc::new(AtomicU8::new(1)),
-            block_scripts: false,
-            memory_mode: 1,
             mem_tick_enabled,
             trim_gen: Arc::new(AtomicU64::new(1)),
             last_normal_rect: None,
-            shield: shield::ShieldEngine::new(&app_config),
+            shield: shield::ShieldEngine::new(&app_config, data_root.clone()),
+            site_perms: Arc::new(RwLock::new(app_config.site_permissions.clone())),
+            cert_allowlist: Arc::new(RwLock::new(HashSet::new())),
+            download_dir_cfg: Arc::new(RwLock::new(app_config.download_dir.clone())),
+            ask_where_to_save: Arc::new(AtomicBool::new(app_config.ask_where_to_save)),
+            auto_update_enabled: Arc::new(AtomicBool::new(app_config.auto_update)),
+            last_update_check_ms: Arc::new(AtomicU64::new(app_config.last_update_check_ms)),
+            update_check_inflight: Arc::new(AtomicBool::new(false)),
+            bg_updater_started: false,
+            last_crash_reload: HashMap::new(),
+            main_hwnd: Arc::new(AtomicIsize::new(0)),
             app_config,
             ui_dir,
             browser_args_main,
@@ -347,6 +603,8 @@ impl KaseApp {
             perm_seq: Arc::new(AtomicU64::new(1)),
             dl_seq: Arc::new(AtomicU64::new(1)),
             downloads: Arc::new(Mutex::new(Vec::new())),
+            downloads_history,
+            downloads_hist_seq,
             fav_cache: Arc::new(favicon_cache::FaviconCache::load(data_root)),
             volatile_history: Arc::new(AtomicBool::new(false)),
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -357,6 +615,8 @@ impl KaseApp {
             saved_maximized: false,
             pending_launch_urls: initial_url.into_iter().collect(),
             verified_update: None,
+            staged_update: None,
+            update_apply_launched: false,
         }
     }
 
@@ -474,6 +734,7 @@ impl KaseApp {
     }
 
     fn ensure_overlay_resumed(&mut self) {
+        self.overlay_suspend_gen.fetch_add(1, Ordering::Release);
         self.overlay_suspend_pending = false;
         if self.overlay_suspended {
             if let Some(ov) = &self.overlay_webview {
@@ -488,9 +749,43 @@ impl KaseApp {
         if self.overlay_theme_dirty && self.overlay_ready {
             self.overlay_theme_dirty = false;
             let tone = self.overlay_tone.clone();
+            let accent = self.overlay_accent.clone();
             let oled = self.app_config.oled_black;
-            self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
+            let motion = self.overlay_motion;
+            self.send_overlay_json(json!({ "op": "tone", "tone": tone, "accent": accent }));
             self.send_overlay_json(json!({ "op": "oled", "oled": oled }));
+            self.send_overlay_json(json!({ "op": "motion", "on": motion }));
+        }
+    }
+
+    fn schedule_overlay_reveal(&mut self) -> u64 {
+        self.overlay_show_seq = self.overlay_show_seq.wrapping_add(1).max(1);
+        let seq = self.overlay_show_seq;
+        self.overlay_pending_reveal = Some(seq);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            let _ = proxy.send_event(IpcEvent::Internal(json!({
+                "op": "__overlay_reveal_fallback",
+                "seq": seq
+            })));
+        });
+        seq
+    }
+
+    fn reveal_overlay_now(&mut self, seq: u64) {
+        if self.overlay_pending_reveal != Some(seq) || self.overlay_mode == 0 || !self.overlay_ready {
+            return;
+        }
+        self.overlay_pending_reveal = None;
+        self.position_overlay(true);
+        if self.overlay_mode == 2 {
+            if let Some(ov_w) = &self.overlay_window {
+                ov_w.focus_window();
+            }
+            if let Some(ov_wv) = &self.overlay_webview {
+                let _ = ov_wv.focus();
+            }
         }
     }
 
@@ -500,6 +795,7 @@ impl KaseApp {
         self.overlay_perm_seq = None;
         self.overlay_perm_got_focus = false;
         self.overlay_anchor = None;
+        self.overlay_pending_reveal = None;
         self.overlay_mode_atomic.store(0, Ordering::Relaxed);
         self.overlay_pending = None;
         if was_open && self.overlay_ready {
@@ -515,31 +811,18 @@ impl KaseApp {
         if let Some(ov_w) = &self.overlay_window {
             hide_window_native(ov_w);
         }
+        // Sospendi l'overlay solo dopo 15s di inattività: evita ricreazione superficie DirectComposition
+        // (e relativi frame neri) su riaperture ravvicinate, mantenendo 0% CPU e RAM minima a riposo.
         if was_open && self.overlay_ready && !self.overlay_suspended && !self.overlay_suspend_pending {
-            if let Some(ov_wv) = &self.overlay_webview {
-                let p_sus = self.proxy.clone();
-                let initiated = unsafe {
-                    ov_wv
-                        .webview()
-                        .cast::<ICoreWebView2_3>()
-                        .and_then(|w3| {
-                            let h = TrySuspendCompletedHandler::create(Box::new(
-                                move |err, is_ok| {
-                                    let _ = p_sus.send_event(IpcEvent::Internal(json!({
-                                        "op": "__overlay_suspend_done",
-                                        "ok": err.is_ok() && is_ok
-                                    })));
-                                    Ok(())
-                                },
-                            ));
-                            w3.TrySuspend(&h)
-                        })
-                        .is_ok()
-                };
-                if initiated {
-                    self.overlay_suspend_pending = true;
-                }
-            }
+            let gen = self.overlay_suspend_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(15));
+                let _ = proxy.send_event(IpcEvent::Internal(json!({
+                    "op": "__overlay_suspend_due",
+                    "gen": gen
+                })));
+            });
         }
     }
 
@@ -601,15 +884,23 @@ impl KaseApp {
                 configure_overlay_exstyle(ov_w, true, true);
             }
             if self.overlay_ready {
-                self.position_overlay(true);
+                self.position_overlay(false);
             }
-        } else if self.overlay_ready {
-            self.position_overlay(false);
+            let seq = self.schedule_overlay_reveal();
+            self.send_overlay_json(json!({
+                "op": "status",
+                "text": clipped,
+                "showSeq": seq
+            }));
+        } else {
+            if self.overlay_ready {
+                self.position_overlay(false);
+            }
+            self.send_overlay_json(json!({
+                "op": "status",
+                "text": clipped
+            }));
         }
-        self.send_overlay_json(json!({
-            "op": "status",
-            "text": clipped
-        }));
     }
 
     fn show_overlay_toast(&mut self, text: &str) {
@@ -625,7 +916,7 @@ impl KaseApp {
             return;
         }
         self.ensure_overlay_resumed();
-        let was_other = self.overlay_mode != 0 && self.overlay_mode != 1;
+        let was_visible = self.overlay_mode != 0 && self.overlay_pending_reveal.is_none();
         self.overlay_mode = 1;
         self.overlay_perm_seq = None;
         self.overlay_perm_got_focus = false;
@@ -637,24 +928,28 @@ impl KaseApp {
         if let Some(ov_w) = &self.overlay_window {
             configure_overlay_exstyle(ov_w, true, true);
         }
-        let msg = json!({
-            "op": "toast",
-            "text": text
-        });
-        if was_other {
-            self.send_overlay_json(msg);
+        if !was_visible {
             if self.overlay_ready {
-                self.position_overlay(true);
+                self.position_overlay(false);
             }
+            let seq = self.schedule_overlay_reveal();
+            self.send_overlay_json(json!({
+                "op": "toast",
+                "text": text,
+                "showSeq": seq
+            }));
         } else {
+            self.send_overlay_json(json!({
+                "op": "toast",
+                "text": text
+            }));
             if self.overlay_ready {
-                self.position_overlay(true);
+                self.position_overlay(false);
             }
-            self.send_overlay_json(msg);
         }
     }
 
-    fn show_overlay_suggest(&mut self, left: i32, top: i32, width: u32, payload: Value) {
+    fn show_overlay_suggest(&mut self, left: i32, top: i32, width: u32, mut payload: Value) {
         if self.overlay_mode == 2 || self.fullscreen_tab.is_some() {
             return;
         }
@@ -667,7 +962,7 @@ impl KaseApp {
         }
         self.ensure_overlay_resumed();
         let was_suggest = self.overlay_mode == 3;
-        let was_other = self.overlay_mode != 0 && !was_suggest;
+        let was_visible = self.overlay_mode != 0 && self.overlay_pending_reveal.is_none();
         let new_anchor = Some((left, top, width));
         let anchor_changed = self.overlay_anchor != new_anchor;
         self.overlay_mode = 3;
@@ -676,24 +971,28 @@ impl KaseApp {
         self.overlay_mode_atomic.store(3, Ordering::Relaxed);
         self.overlay_anchor = new_anchor;
         self.overlay_shown_at = Instant::now();
-        if was_other {
-            self.send_overlay_json(payload);
+        if !was_visible {
             self.overlay_size = (width.max(240) + 28, 220);
             if let Some(ov_w) = &self.overlay_window {
                 configure_overlay_exstyle(ov_w, true, false);
             }
             if self.overlay_ready {
-                self.position_overlay(true);
+                self.position_overlay(false);
             }
+            let seq = self.schedule_overlay_reveal();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("showSeq".to_string(), json!(seq));
+            }
+            self.send_overlay_json(payload);
         } else if !was_suggest {
             self.overlay_size = (width.max(240) + 28, 220);
             if let Some(ov_w) = &self.overlay_window {
                 configure_overlay_exstyle(ov_w, true, false);
             }
-            if self.overlay_ready {
-                self.position_overlay(true);
-            }
             self.send_overlay_json(payload);
+            if self.overlay_ready {
+                self.position_overlay(false);
+            }
         } else {
             if anchor_changed && self.overlay_ready {
                 self.position_overlay(false);
@@ -702,7 +1001,7 @@ impl KaseApp {
         }
     }
 
-    fn show_overlay_perm(&mut self, payload: Value) {
+    fn show_overlay_perm(&mut self, mut payload: Value) {
         let Some(main_w) = &self.window else {
             return;
         };
@@ -723,6 +1022,7 @@ impl KaseApp {
         }
         let seq = payload.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
         self.ensure_overlay_resumed();
+        let was_visible = self.overlay_mode != 0 && self.overlay_pending_reveal.is_none();
         self.overlay_mode = 2;
         self.overlay_perm_seq = Some(seq);
         self.overlay_perm_got_focus = false;
@@ -733,16 +1033,25 @@ impl KaseApp {
         if let Some(ov_w) = &self.overlay_window {
             configure_overlay_exstyle(ov_w, false, false);
         }
-        if self.overlay_ready {
-            self.position_overlay(true);
-        }
-        self.send_overlay_json(payload);
-        if self.overlay_ready {
-            if let Some(ov_w) = &self.overlay_window {
-                ov_w.focus_window();
+        if !was_visible {
+            if self.overlay_ready {
+                self.position_overlay(false);
             }
-            if let Some(ov_wv) = &self.overlay_webview {
-                let _ = ov_wv.focus();
+            let rseq = self.schedule_overlay_reveal();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("showSeq".to_string(), json!(rseq));
+            }
+            self.send_overlay_json(payload);
+        } else {
+            self.send_overlay_json(payload);
+            if self.overlay_ready {
+                self.position_overlay(true);
+                if let Some(ov_w) = &self.overlay_window {
+                    ov_w.focus_window();
+                }
+                if let Some(ov_wv) = &self.overlay_webview {
+                    let _ = ov_wv.focus();
+                }
             }
         }
     }
@@ -764,13 +1073,16 @@ impl KaseApp {
                     self.ensure_overlay_resumed();
                 }
                 let tone = self.overlay_tone.clone();
+                let accent = self.overlay_accent.clone();
                 let oled = self.app_config.oled_black;
-                self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
+                let motion = self.overlay_motion;
+                self.send_overlay_json(json!({ "op": "tone", "tone": tone, "accent": accent }));
                 self.send_overlay_json(json!({ "op": "oled", "oled": oled }));
+                self.send_overlay_json(json!({ "op": "motion", "on": motion }));
                 if let Some(pending) = self.overlay_pending.take() {
                     self.send_overlay_json(pending);
                 }
-                if self.overlay_mode != 0 {
+                if self.overlay_mode != 0 && self.overlay_pending_reveal.is_none() {
                     self.position_overlay(true);
                     if self.overlay_mode == 2 {
                         if let Some(ov_w) = &self.overlay_window {
@@ -781,6 +1093,10 @@ impl KaseApp {
                         }
                     }
                 }
+            }
+            "overlay-painted" => {
+                let seq = v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+                self.reveal_overlay_now(seq);
             }
             "overlay-resize" => {
                 if self.overlay_mode != 0 {
@@ -1167,6 +1483,23 @@ impl KaseApp {
         matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
     }
 
+    fn is_banking_auth_host(host: &str) -> bool {
+        let h = host.trim().to_ascii_lowercase();
+        let h = h.strip_prefix("www.").unwrap_or(&h);
+        matches!(
+            h,
+            "revolut.com"
+                | "enablebanking.com"
+                | "traderepublic.com"
+                | "stripe.com"
+                | "paypal.com"
+        ) || h.ends_with(".revolut.com")
+            || h.ends_with(".enablebanking.com")
+            || h.ends_with(".traderepublic.com")
+            || h.ends_with(".stripe.com")
+            || h.ends_with(".paypal.com")
+    }
+
     fn is_oauth_popup_url(url: &str) -> bool {
         let low = url.trim().to_ascii_lowercase();
         if low == "about:blank" {
@@ -1185,7 +1518,32 @@ impl KaseApp {
             }
             None => "/",
         };
-        matches!(
+        // Domini Open Banking / PSD2 / pagamenti: consenti sempre il popup di autorizzazione
+        if Self::is_banking_auth_host(&host) {
+            return true;
+        }
+        // Solo veri endpoint di dialogo/popup OAuth, Open Banking, PSD2, SPID/CIE, 3D Secure, checkout
+        // (escluso login Google a pagina intera come accounts.google.com/ServiceLogin o /v3/signin).
+        if path.contains("/o/oauth2/")
+            || path.contains("/gsi/select")
+            || path.contains("/popup")
+            || path.contains("/oauth2/authorize")
+            || path.contains("/oauth/authorize")
+            || path.contains("/sca")
+            || path.contains("/consent")
+            || path.contains("/spid")
+            || path.contains("/cie")
+            || path.contains("/3ds")
+            || path.contains("/acs")
+            || (host != "accounts.google.com"
+                && (path.contains("/authorize")
+                    || path.contains("/oauth")
+                    || path.contains("/sso")
+                    || path.contains("/checkout")))
+        {
+            return true;
+        }
+        (matches!(
             host.as_str(),
             "accounts.google.com"
                 | "accounts.youtube.com"
@@ -1198,15 +1556,9 @@ impl KaseApp {
                 | "auth0.com"
                 | "okta.com"
         ) || host.ends_with(".auth0.com")
-            || host.ends_with(".okta.com")
-            || (host == "github.com"
-                && (path.starts_with("/login") || path.starts_with("/sessions/")))
-            || (host == "discord.com"
-                && (path.starts_with("/oauth2/") || path.starts_with("/login")))
-            || ((host == "facebook.com"
-                || host == "www.facebook.com"
-                || host == "m.facebook.com")
-                && (path.starts_with("/login") || path.starts_with("/v")))
+            || host.ends_with(".okta.com"))
+            && (path.contains("oauth") || path.contains("gsi/") || path.contains("popup") || path.contains("/sso"))
+            || (host == "discord.com" && path.starts_with("/oauth2/"))
             || (host == "steamcommunity.com" && path.starts_with("/openid/"))
     }
 
@@ -1215,12 +1567,22 @@ impl KaseApp {
     }
 
     fn send_tab_state(&mut self, id: u64, event: i8, refresh_nav: bool) {
+        let cert_allow = self.cert_allowlist.clone();
         let msg = if let Some(tab) = self.tabs.get_mut(&id) {
             if refresh_nav {
                 let (b, n) = tab_nav_state(&tab.webview);
                 tab.can_back = b;
                 tab.can_next = n;
             }
+            let host = shield::extract_host(&tab.url)
+                .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+                .unwrap_or_default();
+            let host_bypassed = !host.is_empty()
+                && cert_allow
+                    .read()
+                    .map(|g| g.contains(&host))
+                    .unwrap_or(false);
+            tab.cert_bypassed = host_bypassed;
             Some(json!({
                 "op": "state",
                 "id": id,
@@ -1229,6 +1591,7 @@ impl KaseApp {
                 "back": tab.can_back,
                 "next": tab.can_next,
                 "busy": tab.busy,
+                "certBypassed": host_bypassed,
                 "event": event
             }))
         } else {
@@ -1251,7 +1614,7 @@ impl KaseApp {
             self.send_json(json!({ "op": "error", "id": id }));
             return;
         }
-        let url = self.shield.strip_url_if_enabled(&url).unwrap_or(url);
+        let url = self.shield.strip_url_for_tab(id, &url).unwrap_or(url);
         if self.only_https.load(Ordering::Relaxed)
             && Self::is_http_scheme(&url)
             && !Self::is_loopback_http(&url)
@@ -1300,19 +1663,14 @@ impl KaseApp {
         let proxy_title = self.proxy.clone();
         let proxy_nav = self.proxy.clone();
         let proxy_popup = self.proxy.clone();
-        let proxy_dl_start = self.proxy.clone();
-        let proxy_dl_done = self.proxy.clone();
         let only_https_nav = self.only_https.clone();
         let only_https_popup = self.only_https.clone();
         let protect_popup = self.protection_level.clone();
-        let protect_dl = self.protection_level.clone();
         let shield_popup = self.shield.clone();
-        let dl_seq = self.dl_seq.clone();
-        let downloads_start = self.downloads.clone();
-        let downloads_done = self.downloads.clone();
         let dl_scope = if private || compat_tcp { id } else { 0 };
         let initial_url = url.clone();
-        let bg_rgba = self.base_bg_rgba();
+        // Sfondo predefinito scuro (#000000 in OLED) prima del primo paint: zero flash bianco su nuove schede o download.
+        let tab_bg_rgba = self.base_bg_rgba();
 
         let Some(window) = self.window.as_ref() else {
             return;
@@ -1349,10 +1707,12 @@ impl KaseApp {
         let ext_dir = self.extensions_dir.clone();
 
         let shield_nav = self.shield.clone();
+        // Pre-popola l'host prima di build_as_child() così WebResourceRequested non vede mai un host stantio.
+        self.shield.set_tab_url(id, &initial_url);
         builder = builder
             .with_bounds(bounds)
             .with_visible(!background)
-            .with_background_color(bg_rgba)
+            .with_background_color(tab_bg_rgba)
             .with_additional_browser_args(browser_args)
             .with_browser_extensions_enabled(enable_ext)
             .with_devtools(true)
@@ -1394,6 +1754,7 @@ impl KaseApp {
                     })));
                     return false;
                 }
+                shield_nav.set_tab_url(id, &target);
                 let _ = proxy_nav.send_event(IpcEvent::Internal(json!({
                     "op": "__nav",
                     "id": id,
@@ -1416,10 +1777,16 @@ impl KaseApp {
                     })));
                     return wry::NewWindowResponse::Deny;
                 }
-                let is_js_popup = features.size.is_some() || features.position.is_some();
+                let has_dialog_size = features
+                    .size
+                    .map(|s| s.width > 0.0 && s.height > 0.0 && s.width <= 960.0 && s.height <= 900.0)
+                    .unwrap_or(false);
+                let source_host = shield_popup.tab_host(id);
+                let from_banking_auth = Self::is_banking_auth_host(&source_host);
+                let is_oauth_dialog = Self::is_oauth_popup_url(&target);
                 if !target.trim().is_empty()
-                    && !Self::is_oauth_popup_url(&target)
-                    && shield_popup.should_block_popup(id, &target, is_js_popup)
+                    && !is_oauth_dialog
+                    && shield_popup.should_block_popup(id, &target, has_dialog_size)
                 {
                     let (tab_c, tot_c, _) = shield_popup.record_block(id);
                     let _ = proxy_popup.send_event(IpcEvent::Internal(json!({
@@ -1430,9 +1797,10 @@ impl KaseApp {
                     })));
                     return wry::NewWindowResponse::Deny;
                 }
-                // Consenti popup nativi OAuth/2FA (preserva window.opener e profilo) per target vuoto,
-                // endpoint OAuth noti o popup JS espliciti con dimensioni/posizione (non <a target="_blank">).
-                if target.trim().is_empty() || Self::is_oauth_popup_url(&target) || is_js_popup {
+                // Consenti popup nativi WebView2 per veri dialoghi OAuth/Open Banking/PSD2,
+                // popup avviati da domini bancari/auth legittimi, popup con dimensioni esplicite
+                // o target vuoto; le aperture a pagina intera generiche (es. accounts.google.com/ServiceLogin) aprono una scheda KASE.
+                if target.trim().is_empty() || has_dialog_size || is_oauth_dialog || from_banking_auth {
                     return wry::NewWindowResponse::Allow;
                 }
                 if !Self::is_allowed_web_url(&target) {
@@ -1444,79 +1812,6 @@ impl KaseApp {
                     "url": target
                 })));
                 wry::NewWindowResponse::Deny
-            })
-            .with_download_started_handler(move |dl_url, dest_path| {
-                if protect_dl.load(Ordering::Relaxed) >= 2 {
-                    let _ = proxy_dl_start.send_event(IpcEvent::Internal(json!({
-                        "op": "__dl_blocked"
-                    })));
-                    return false;
-                }
-                let target_dir = downloads_dir();
-                let _ = fs::create_dir_all(&target_dir);
-                let filename = dest_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .unwrap_or_else(|| {
-                        dl_url
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or("download")
-                            .split('?')
-                            .next()
-                            .unwrap_or("download")
-                            .to_string()
-                    });
-                let safe_name = sanitize_filename(&filename);
-                let dl_id = dl_seq.fetch_add(1, Ordering::Relaxed);
-                let chosen = if let Ok(mut list) = downloads_start.lock() {
-                    let (path, unique_name) = unique_download_path(&target_dir, &safe_name, &list);
-                    list.push(DownloadItem {
-                        id: dl_id,
-                        scope: dl_scope,
-                        state: 0,
-                        got: 0,
-                        total: 0,
-                        path: path.clone(),
-                        name: unique_name,
-                    });
-                    if list.len() > 96 {
-                        list.remove(0);
-                    }
-                    path
-                } else {
-                    let (path, _) = unique_download_path(&target_dir, &safe_name, &[]);
-                    path
-                };
-                *dest_path = chosen;
-                let _ = proxy_dl_start.send_event(IpcEvent::Internal(json!({
-                    "op": "__dl_started"
-                })));
-                true
-            })
-            .with_download_completed_handler(move |_dl_url, saved_path, success| {
-                if let Ok(mut list) = downloads_done.lock() {
-                    if let Some(item) = list.iter_mut().rev().find(|x| {
-                        x.scope == dl_scope
-                            && x.state == 0
-                            && saved_path
-                                .as_ref()
-                                .map(|p| p == &x.path)
-                                .unwrap_or(true)
-                    }) {
-                        item.state = if success { 1 } else { 2 };
-                        if let Some(p) = saved_path {
-                            item.path = p.clone();
-                            if let Ok(meta) = fs::metadata(&p) {
-                                item.got = meta.len();
-                                item.total = meta.len();
-                            }
-                        }
-                    }
-                }
-                let _ = proxy_dl_done.send_event(IpcEvent::Internal(json!({ "op": "__dl_done" })));
             });
 
         if load_ext_now {
@@ -1531,8 +1826,7 @@ impl KaseApp {
                 if load_ext_now {
                     self.extensions_loaded = true;
                 }
-                // Applica blocco JS iniziale e registra handler nativi WebView2 + KASE Shield.
-                apply_script_setting(&webview, !self.block_scripts);
+                // Registra handler nativi WebView2 + KASE Shield (JavaScript sempre attivo).
                 self.shield.set_tab_url(id, &initial_url);
                 let shield_script_id = Arc::new(Mutex::new(None));
                 let proxy_shield = self.proxy.clone();
@@ -1560,6 +1854,7 @@ impl KaseApp {
                 attach_webview2_handlers(
                     id,
                     is_incognito,
+                    dl_scope,
                     &webview,
                     self.proxy.clone(),
                     self.only_https.clone(),
@@ -1567,6 +1862,15 @@ impl KaseApp {
                     self.perm_seq.clone(),
                     self.overlay_mode_atomic.clone(),
                     self.shield.clone(),
+                    self.site_perms.clone(),
+                    self.dl_seq.clone(),
+                    self.downloads.clone(),
+                    self.download_dir_cfg.clone(),
+                    self.ask_where_to_save.clone(),
+                    self.main_hwnd.clone(),
+                    self.volatile_history.clone(),
+                    self.cert_allowlist.clone(),
+                    self.fav_cache.clone(),
                 );
                 if background {
                     let _ = webview.set_visible(false);
@@ -1592,6 +1896,10 @@ impl KaseApp {
                         suspended: false,
                         suspend_pending: false,
                         has_media_grant: false,
+                        has_rendered_content: false,
+                        cert_bad: false,
+                        cert_bypassed: false,
+                        pending_cert_err: None,
                         shield_script_id,
                     },
                 );
@@ -1697,18 +2005,6 @@ impl KaseApp {
             }
         }
         false
-    }
-
-    fn apply_scripts_all(&self) {
-        let mut failed = false;
-        for tab in self.tabs.values() {
-            if !apply_script_setting(&tab.webview, !self.block_scripts) {
-                failed = true;
-            }
-        }
-        if failed {
-            self.send_json(json!({ "op": "script-error" }));
-        }
     }
 
     fn exit_fullscreen_if_active(&mut self) {
@@ -1832,6 +2128,8 @@ impl KaseApp {
 
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
         self.shutting_down.store(true, Ordering::Relaxed);
+        // Cancella eventuali download ancora in corso così WebView2 non lascia voci stantie al riavvio.
+        cancel_all_active_downloads();
         let is_volatile = self.volatile_history.load(Ordering::Relaxed);
         if !is_volatile {
             for (&tid, tab) in &self.tabs {
@@ -1843,6 +2141,7 @@ impl KaseApp {
                         &wv,
                         self.proxy.clone(),
                         Some(self.fav_cache.clone()),
+                        self.volatile_history.clone(),
                     );
                 }
             }
@@ -1901,10 +2200,31 @@ impl KaseApp {
         self.overlay_webview = None;
         self.overlay_window = None;
         drain_pending_perms(None);
+        if let Ok(mut g) = self.cert_allowlist.write() {
+            g.clear();
+        }
+        let mut compat_pid = 0u32;
+        for tab in self.tabs.values() {
+            if tab.compat_tcp && compat_pid == 0 {
+                unsafe {
+                    let _ = tab.webview.webview().BrowserProcessId(&mut compat_pid);
+                }
+            }
+            if let Ok(wv14) = tab.webview.webview().cast::<ICoreWebView2_14>() {
+                let h = ClearServerCertificateErrorActionsCompletedHandler::create(Box::new(|_| Ok(())));
+                unsafe {
+                    let _ = wv14.ClearServerCertificateErrorActions(&h);
+                }
+            }
+        }
         self.tabs.clear();
         self.chrome = None;
         self.normal_env = None;
         self.normal_ctx = None;
+        self.compat_ctx = None;
+        if compat_pid != 0 && compat_pid != browser_pid {
+            let _ = win_util::wait_pid_exit_with_pump(compat_pid, 1200);
+        }
         self.wipe_temp_profiles();
         self.window = None;
         if browser_pid != 0 {
@@ -1915,6 +2235,12 @@ impl KaseApp {
             win_util::pump_win32_messages();
         }
         self.clean_temp_caches_on_exit();
+        if !self.update_apply_launched {
+            if let Some(staged) = self.staged_update.take() {
+                self.update_apply_launched = true;
+                let _ = updater::apply_staged_update(&staged, false);
+            }
+        }
         event_loop.exit();
     }
 
@@ -1931,42 +2257,463 @@ impl KaseApp {
             .unwrap_or(0)
     }
 
-    fn send_download_badge(&self) {
+    fn download_badge_payload(&self, just_completed: bool) -> Value {
         let scope = self.active_download_scope();
-        let (active, total) = self
+        let (active, total, got_bytes, total_bytes, has_unknown, attention_ids, sec_blocked) = self
             .downloads
             .lock()
             .map(|list| {
                 let mut a = 0usize;
                 let mut t = 0usize;
+                let mut got_sum = 0u64;
+                let mut total_sum = 0u64;
+                let mut unknown = false;
+                let mut attn: Vec<u64> = Vec::new();
+                let mut sec = false;
                 for x in list.iter() {
                     if x.scope == scope {
                         t += 1;
                         if x.state == 0 {
                             a += 1;
+                            if x.total > 0 {
+                                got_sum = got_sum.saturating_add(x.got.min(x.total));
+                                total_sum = total_sum.saturating_add(x.total);
+                            } else {
+                                unknown = true;
+                            }
+                        } else if x.state == 2 && is_direct_download_url(&x.url) {
+                            let rl = x.reason.to_ascii_lowercase();
+                            let user_cancel = rl == "annullato" || rl.contains("alla chiusura");
+                            if !user_cancel {
+                                attn.push(x.id);
+                                if rl.contains("sicurezza")
+                                    || rl.contains("bloccato")
+                                    || rl.contains("policy")
+                                    || rl.contains("smartscreen")
+                                    || rl.contains("virus")
+                                {
+                                    sec = true;
+                                }
+                            }
                         }
                     }
                 }
-                (a, t)
+                (a, t, got_sum, total_sum, unknown, attn, sec)
             })
-            .unwrap_or((0, 0));
-        self.send_json(json!({
+            .unwrap_or((0, 0, 0, 0, false, Vec::new(), false));
+        let indeterminate = active > 0 && total_bytes == 0 && has_unknown;
+        let progress = if active == 0 {
+            if just_completed { 1.0 } else { 0.0 }
+        } else if total_bytes > 0 {
+            (got_bytes as f64 / total_bytes as f64).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        };
+        json!({
             "op": "download-badge",
             "active": active,
-            "total": total
-        }));
+            "total": total,
+            "progress": progress,
+            "indeterminate": indeterminate,
+            "completed": just_completed && active == 0,
+            "attentionIds": attention_ids,
+            "securityBlocked": sec_blocked
+        })
+    }
+
+    fn send_download_badge(&self) {
+        self.send_json(self.download_badge_payload(false));
+    }
+
+    fn send_download_badge_completed(&self, completed: bool) {
+        self.send_json(self.download_badge_payload(completed));
     }
 
     fn purge_tab_downloads(&self, tab_id: u64) {
         if tab_id == 0 {
             return;
         }
+        cleanup_active_downloads_for_scope(tab_id);
         if let Ok(mut list) = self.downloads.lock() {
             list.retain(|x| x.scope != tab_id);
         }
     }
 
-    fn handle_downloads_cmd(&self, scope: u64, action: u64, target_id: u64) {
+    fn settings_data_json(&self) -> Value {
+        let perms_json = self
+            .site_perms
+            .read()
+            .map(|g| config::site_permissions_json(&g))
+            .unwrap_or_else(|_| Value::Array(Vec::new()));
+        let shield_snap = self.shield.snapshot();
+        let shield_total = self.shield.total_blocked();
+        json!({
+            "op": "settings-data",
+            "downloadDir": self.app_config.download_dir,
+            "defaultDownloadDir": downloads_dir().display().to_string(),
+            "askWhereToSave": self.app_config.ask_where_to_save,
+            "autoUpdate": self.app_config.auto_update,
+            "secureDns": self.app_config.secure_dns,
+            "stagedUpdateVersion": self
+                .staged_update
+                .as_ref()
+                .map(|s| s.version.clone())
+                .unwrap_or_default(),
+            "oledBlack": self.app_config.oled_black,
+            "shield": shield_snap.to_json(shield_total),
+            "sitePermissions": perms_json
+        })
+    }
+
+    fn force_repaint_active_tab(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(&self.active_tab) {
+            Self::resume_tab_if_needed(tab);
+            tab.dirty_bounds = true;
+        }
+        self.update_layout(true);
+        if let Some(tab) = self.tabs.get(&self.active_tab) {
+            if tab.visible {
+                unsafe {
+                    let ctrl = tab.webview.controller();
+                    let _ = ctrl.SetIsVisible(true);
+                    let _ = ctrl.NotifyParentWindowPositionChanged();
+                }
+            }
+        }
+        let hwnd = self.main_hwnd.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            win_util::invalidate_hwnd(hwnd);
+        }
+    }
+
+    fn apply_oled_setting(&mut self, enabled: bool) {
+        self.app_config.oled_black = enabled;
+        #[cfg(target_os = "windows")]
+        if let Some(w) = &self.window {
+            if let Some(raw) = get_window_hwnd(w) {
+                win_util::set_oled_black(raw as *mut core::ffi::c_void, enabled);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        win_util::set_oled_black_flag(enabled);
+        let rgba = self.base_bg_rgba();
+        if let Some(chrome) = &self.chrome {
+            apply_webview_bg_color(chrome, rgba);
+        }
+        if self.overlay_ready {
+            if self.overlay_suspended {
+                self.overlay_theme_dirty = true;
+            } else {
+                self.send_overlay_json(json!({ "op": "oled", "oled": enabled }));
+            }
+        }
+    }
+
+    fn sync_active_downloads_from_com(&self) {
+        let has_active = ACTIVE_DOWNLOADS.with(|cell| !cell.borrow().is_empty());
+        if !has_active {
+            return;
+        }
+        let mut updates: Vec<(u64, u8, u64, u64, Option<PathBuf>, String)> = Vec::new();
+        let mut finished_ids: Vec<(u64, bool)> = Vec::new();
+        let ops_snap: Vec<(u64, ICoreWebView2DownloadOperation)> = ACTIVE_DOWNLOADS.with(|cell| {
+            cell.borrow()
+                .iter()
+                .map(|(&dl_id, ad)| (dl_id, ad.op.clone()))
+                .collect()
+        });
+        for (dl_id, op) in ops_snap {
+            let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            if unsafe { op.State(&mut st) }.is_err() {
+                continue;
+            }
+            let (got, total) = unsafe {
+                let mut g: i64 = 0;
+                let mut t: i64 = 0;
+                let _ = op.BytesReceived(&mut g);
+                let _ = op.TotalBytesToReceive(&mut t);
+                (g.max(0) as u64, t.max(0) as u64)
+            };
+            if st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                updates.push((dl_id, 0, got, total, None, String::new()));
+            } else if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                let real_path = unsafe {
+                    let mut ptr = windows::core::PWSTR::null();
+                    if op.ResultFilePath(&mut ptr).is_ok() && !ptr.is_null() {
+                        Some(strip_verbatim_prefix(PathBuf::from(take_pwstr(ptr))))
+                    } else {
+                        None
+                    }
+                };
+                let real_sz = real_path
+                    .as_ref()
+                    .and_then(|p| fs::metadata(p).ok())
+                    .map(|m| m.len())
+                    .unwrap_or(got);
+                updates.push((dl_id, 1, real_sz, real_sz.max(total), real_path, String::new()));
+                finished_ids.push((dl_id, true));
+            } else {
+                let mut r = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                let label = if unsafe { op.InterruptReason(&mut r) }.is_ok() {
+                    interrupt_reason_label(r)
+                } else {
+                    "Download interrotto".to_string()
+                };
+                updates.push((dl_id, 2, got, total, None, label));
+                finished_ids.push((dl_id, false));
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        let mut any_completed = false;
+        if let Ok(mut list) = self.downloads.lock() {
+            for (dl_id, st, got, total, real_path, reason) in updates {
+                if let Some(item) = list.iter_mut().find(|x| x.id == dl_id) {
+                    if st == 0 && item.state == 0 {
+                        if got > item.got {
+                            item.got = got;
+                        }
+                        if total > 0 {
+                            item.total = total;
+                        }
+                    } else if st == 1 && item.state == 0 {
+                        item.state = 1;
+                        item.reason.clear();
+                        item.got = got;
+                        item.total = got;
+                        if let Some(p) = real_path {
+                            if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
+                                if !n.is_empty() {
+                                    item.name = n.to_string();
+                                }
+                            }
+                            item.path = p;
+                        }
+                        any_completed = true;
+                    } else if st == 2 && item.state == 0 {
+                        item.state = 2;
+                        item.got = got;
+                        if total > 0 {
+                            item.total = total;
+                        }
+                        item.reason = reason;
+                    }
+                }
+            }
+        }
+        for (dl_id, ok) in finished_ids {
+            remove_active_download(dl_id);
+            if ok {
+                any_completed = true;
+            }
+        }
+        if any_completed {
+            self.send_download_badge_completed(true);
+        }
+    }
+
+    fn push_downloads_batch(&self, scope: u64) {
+        let Ok(mut items) = self.downloads.lock() else {
+            self.send_json(json!({ "op": "transfer-end", "scope": scope }));
+            return;
+        };
+        // Rimuove eventuali voci stantie rimaste a state=0 senza handle COM o WinHTTP attivo.
+        items.retain(|x| !(x.state == 0 && x.got == 0 && !is_download_handle_active(x.id)));
+        for x in items.iter_mut() {
+            if x.state == 0 && !is_download_handle_active(x.id) {
+                x.state = 2;
+                if x.reason.is_empty() {
+                    x.reason = "Download interrotto".to_string();
+                }
+            }
+        }
+        let records: Vec<Value> = items
+            .iter()
+            .filter(|x| x.scope == scope)
+            .map(|x| {
+                let can_open = is_safe_open_ext(&x.path);
+                let can_retry = x.state == 2 && is_direct_download_url(&x.url);
+                let rl = x.reason.to_ascii_lowercase();
+                let is_sec_block = rl.contains("sicurezza")
+                    || rl.contains("bloccato")
+                    || rl.contains("policy")
+                    || rl.contains("smartscreen")
+                    || rl.contains("virus");
+                json!([
+                    x.id,
+                    x.state,
+                    x.got,
+                    x.total,
+                    if can_open { 1 } else { 0 },
+                    x.name,
+                    x.reason,
+                    if can_retry { 1 } else { 0 },
+                    if is_sec_block { 1 } else { 0 }
+                ])
+            })
+            .collect();
+        drop(items);
+        self.send_json(json!({
+            "op": "transfer-batch",
+            "scope": scope,
+            "items": records
+        }));
+    }
+
+    fn send_downloads_history(&self) {
+        let items: Vec<Value> = self
+            .downloads_history
+            .iter()
+            .map(|e| {
+                let p = Path::new(&e.path);
+                let exists = !e.path.is_empty() && p.is_file();
+                let can_open = exists && is_safe_open_ext(p);
+                let can_retry = e.state == 2 && is_direct_download_url(&e.url);
+                let rl = e.interrupt_reason.to_ascii_lowercase();
+                let is_sec_block = rl.contains("sicurezza")
+                    || rl.contains("bloccato")
+                    || rl.contains("policy")
+                    || rl.contains("smartscreen")
+                    || rl.contains("virus");
+                json!({
+                    "id": e.id,
+                    "filename": e.filename,
+                    "path": e.path,
+                    "url": e.url,
+                    "total_bytes": e.total_bytes,
+                    "state": e.state,
+                    "interrupt_reason": e.interrupt_reason,
+                    "timestamp_ms": e.timestamp_ms,
+                    "exists": exists,
+                    "can_open": can_open,
+                    "can_retry": can_retry,
+                    "is_sec_block": is_sec_block
+                })
+            })
+            .collect();
+        self.send_json(json!({
+            "op": "downloads-history",
+            "items": items
+        }));
+    }
+
+    fn record_concluded_download(&mut self, dl_id: u64, scope: u64) {
+        // Mai salvare in cronologia i download Incognito (scope > 0) o con cronologia volatile attiva.
+        if scope != 0 || self.volatile_history.load(Ordering::Relaxed) {
+            return;
+        }
+        let snap = self.downloads.lock().ok().and_then(|list| {
+            list.iter()
+                .find(|x| x.id == dl_id && x.scope == 0 && (x.state == 1 || x.state == 2))
+                .cloned()
+        });
+        let Some(item) = snap else {
+            return;
+        };
+        let now_ms = unix_now_ms_main();
+        let total_sz = if item.state == 1 {
+            item.got.max(item.total)
+        } else {
+            item.total.max(item.got)
+        };
+        let entry_id = if item.hist_id > 0 {
+            item.hist_id
+        } else {
+            let next_id = self.downloads_hist_seq.max(1);
+            self.downloads_hist_seq = next_id.saturating_add(1);
+            if let Ok(mut list) = self.downloads.lock() {
+                if let Some(m) = list.iter_mut().find(|x| x.id == dl_id) {
+                    m.hist_id = next_id;
+                }
+            }
+            next_id
+        };
+        let entry = DownloadHistoryEntry {
+            id: entry_id,
+            filename: item.name,
+            path: item.path.display().to_string(),
+            url: item.url,
+            total_bytes: total_sz,
+            state: item.state,
+            interrupt_reason: item.reason,
+            timestamp_ms: now_ms,
+        };
+        let base_name = normalize_download_base_name(&entry.filename);
+        let entry_path = entry.path.clone();
+        let entry_url = entry.url.clone();
+        self.downloads_history.retain(|e| {
+            if e.id == entry_id {
+                return false;
+            }
+            if !entry_path.is_empty() && e.path.eq_ignore_ascii_case(&entry_path) {
+                return false;
+            }
+            if !entry_url.is_empty()
+                && e.url == entry_url
+                && normalize_download_base_name(&e.filename) == base_name
+            {
+                return false;
+            }
+            true
+        });
+        self.downloads_history.insert(0, entry);
+        if self.downloads_history.len() > 400 {
+            self.downloads_history.truncate(400);
+        }
+        save_downloads_history(&self.data_root, &self.downloads_history);
+        self.send_downloads_history();
+    }
+
+    fn record_all_unrecorded_session_downloads(&mut self) {
+        if self.volatile_history.load(Ordering::Relaxed) {
+            return;
+        }
+        let ids: Vec<u64> = self
+            .downloads
+            .lock()
+            .ok()
+            .map(|list| {
+                list.iter()
+                    .filter(|x| x.scope == 0 && (x.state == 1 || x.state == 2) && x.hist_id == 0)
+                    .map(|x| x.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for dl_id in ids {
+            self.record_concluded_download(dl_id, 0);
+        }
+    }
+
+    fn retry_download_from_history(&mut self, hist_id: u64) {
+        let Some(entry) = self.downloads_history.iter().find(|e| e.id == hist_id).cloned() else {
+            return;
+        };
+        if !is_direct_download_url(&entry.url) {
+            return;
+        }
+        let dl_id = self.dl_seq.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut list) = self.downloads.lock() {
+            list.push(DownloadItem {
+                id: dl_id,
+                scope: 0,
+                state: 2,
+                got: 0,
+                total: entry.total_bytes,
+                path: PathBuf::from(&entry.path),
+                name: entry.filename,
+                reason: entry.interrupt_reason,
+                url: entry.url,
+                hist_id,
+            });
+            if list.len() > 96 {
+                list.remove(0);
+            }
+        }
+        self.retry_download_direct(0, dl_id);
+    }
+
+    fn handle_downloads_cmd(&mut self, scope: u64, action: u64, target_id: u64) {
         if action == 1 || action == 2 {
             let target_path = self
                 .downloads
@@ -1994,40 +2741,128 @@ impl KaseApp {
             }
             return;
         }
-        let Ok(mut items) = self.downloads.lock() else {
-            self.send_json(json!({ "op": "transfer-end", "scope": scope }));
+        if action == 3 {
+            let _ = cancel_active_download(target_id);
+            remove_active_download(target_id);
+            if let Ok(mut items) = self.downloads.lock() {
+                if let Some(item) = items.iter_mut().find(|x| x.id == target_id && x.scope == scope) {
+                    if item.state == 0 {
+                        item.state = 2;
+                        if item.reason.is_empty() {
+                            item.reason = "Annullato".to_string();
+                        }
+                    }
+                }
+            }
+            self.record_concluded_download(target_id, scope);
+        } else if action == 0 {
+            self.sync_active_downloads_from_com();
+            self.record_all_unrecorded_session_downloads();
+        }
+        self.send_download_badge();
+        self.push_downloads_batch(scope);
+    }
+
+    fn retry_download_direct(&self, scope: u64, target_id: u64) {
+        let info = self.downloads.lock().ok().and_then(|items| {
+            items
+                .iter()
+                .find(|x| x.id == target_id && x.scope == scope && x.state == 2)
+                .map(|x| (x.url.clone(), x.name.clone()))
+        });
+        let Some((url, orig_name)) = info else {
             return;
         };
-        if action == 3 {
+        if !is_direct_download_url(&url) {
+            return;
+        }
+        let cfg_dir = self
+            .download_dir_cfg
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let target_dir = if !cfg_dir.is_empty() {
+            let p = PathBuf::from(&cfg_dir);
+            if p.is_absolute() && (p.is_dir() || fs::create_dir_all(&p).is_ok()) {
+                p
+            } else {
+                let def = downloads_dir();
+                let _ = fs::create_dir_all(&def);
+                def
+            }
+        } else {
+            let def = downloads_dir();
+            let _ = fs::create_dir_all(&def);
+            def
+        };
+        let safe_name = sanitize_filename(&orig_name);
+        let (chosen, unique_name) = if let Ok(list) = self.downloads.lock() {
+            unique_download_path(&target_dir, &safe_name, &list)
+        } else {
+            unique_download_path(&target_dir, &safe_name, &[])
+        };
+        let chosen_clean = strip_verbatim_prefix(chosen);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut dmap) = direct_downloads_map().lock() {
+            dmap.insert(target_id, (scope, cancel_flag.clone()));
+        }
+        if let Ok(mut items) = self.downloads.lock() {
             if let Some(item) = items.iter_mut().find(|x| x.id == target_id && x.scope == scope) {
-                item.state = 2;
+                item.state = 0;
+                item.got = 0;
+                item.total = 0;
+                item.path = chosen_clean.clone();
+                item.name = unique_name;
+                item.reason.clear();
             }
         }
-        let active_scope = self.active_download_scope();
-        let active_n = items
-            .iter()
-            .filter(|x| x.scope == active_scope && x.state == 0)
-            .count();
-        let total_n = items.iter().filter(|x| x.scope == active_scope).count();
-        let records: Vec<Value> = items
-            .iter()
-            .filter(|x| x.scope == scope)
-            .map(|x| {
-                let can_open = is_safe_open_ext(&x.path);
-                json!([x.id, x.state, x.got, x.total, if can_open { 1 } else { 0 }, x.name])
-            })
-            .collect();
-        drop(items);
-        self.send_json(json!({
-            "op": "download-badge",
-            "active": active_n,
-            "total": total_n
-        }));
-        self.send_json(json!({
-            "op": "transfer-batch",
-            "scope": scope,
-            "items": records
-        }));
+        self.send_download_badge();
+        self.push_downloads_batch(scope);
+
+        let dls = self.downloads.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let res = download_direct_winhttp(
+                &url,
+                &chosen_clean,
+                target_id,
+                scope,
+                &cancel_flag,
+                &dls,
+                &proxy,
+            );
+            if let Ok(mut dmap) = direct_downloads_map().lock() {
+                dmap.remove(&target_id);
+            }
+            let completed = match res {
+                Ok(final_sz) => {
+                    if let Ok(mut list) = dls.lock() {
+                        if let Some(item) = list.iter_mut().find(|x| x.id == target_id) {
+                            item.state = 1;
+                            item.got = final_sz;
+                            item.total = final_sz;
+                            item.reason.clear();
+                        }
+                    }
+                    true
+                }
+                Err(reason) => {
+                    if let Ok(mut list) = dls.lock() {
+                        if let Some(item) = list.iter_mut().find(|x| x.id == target_id) {
+                            item.state = 2;
+                            item.reason = reason;
+                        }
+                    }
+                    false
+                }
+            };
+            let _ = proxy.send_event(IpcEvent::Internal(json!({
+                "op": "__dl_done",
+                "dlId": target_id,
+                "completed": completed,
+                "scope": scope
+            })));
+        });
     }
 
     fn handle_ui_msg(&mut self, event_loop: &ActiveEventLoop, raw: String) {
@@ -2087,6 +2922,7 @@ impl KaseApp {
                                 &wv,
                                 self.proxy.clone(),
                                 Some(self.fav_cache.clone()),
+                                self.volatile_history.clone(),
                             );
                         }
                     }
@@ -2096,7 +2932,7 @@ impl KaseApp {
                 let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
                 if !self.volatile_history.load(Ordering::Relaxed) {
                     if let Some(tab) = self.tabs.get(&id) {
-                        if !tab.private {
+                        if !tab.private && tab.has_rendered_content {
                             let wv: ICoreWebView2 = tab.webview.webview();
                             request_tab_favicon(
                                 id,
@@ -2104,6 +2940,7 @@ impl KaseApp {
                                 &wv,
                                 self.proxy.clone(),
                                 Some(self.fav_cache.clone()),
+                                self.volatile_history.clone(),
                             );
                         }
                     }
@@ -2123,6 +2960,7 @@ impl KaseApp {
                 }
                 drain_pending_perms(Some(id));
                 self.tabs.remove(&id);
+                self.last_crash_reload.remove(&id);
                 self.shield.remove_tab(id);
                 self.purge_tab_downloads(id);
                 if self.active_tab == id {
@@ -2179,30 +3017,344 @@ impl KaseApp {
             }
             "config-oled" => {
                 let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
-                self.app_config.oled_black = enabled;
+                self.apply_oled_setting(enabled);
                 let _ = config::save_config(&self.data_root, &self.app_config);
-                #[cfg(target_os = "windows")]
-                if let Some(w) = &self.window {
-                    if let Some(raw) = get_window_hwnd(w) {
-                        win_util::set_oled_black(raw as *mut core::ffi::c_void, enabled);
+            }
+            "allow_cert_host" => {
+                let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(self.active_tab);
+                let raw_url = v.get("url").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let raw_host = v
+                    .get("host")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        shield::extract_host(raw_url)
+                            .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+                    })
+                    .unwrap_or_default();
+                let host_ok = !raw_host.is_empty()
+                    && raw_host.len() <= 253
+                    && !raw_host
+                        .bytes()
+                        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
+                if host_ok && Self::is_allowed_web_url(raw_url) {
+                    if let Ok(mut g) = self.cert_allowlist.write() {
+                        if g.len() >= 128 {
+                            g.clear();
+                        }
+                        g.insert(raw_host);
+                    }
+                    let (priv_tab, compat_tab) = self
+                        .tabs
+                        .get_mut(&id)
+                        .map(|t| {
+                            t.cert_bad = false;
+                            t.cert_bypassed = true;
+                            t.pending_cert_err = None;
+                            (t.private, t.compat_tcp)
+                        })
+                        .unwrap_or((false, false));
+                    if id > 0 {
+                        self.open_or_navigate_tab(
+                            id,
+                            raw_url.to_string(),
+                            priv_tab,
+                            compat_tab,
+                            false,
+                        );
                     }
                 }
-                #[cfg(not(target_os = "windows"))]
-                win_util::set_oled_black_flag(enabled);
-                let rgba = self.base_bg_rgba();
-                if let Some(chrome) = &self.chrome {
-                    apply_webview_bg_color(chrome, rgba);
-                }
-                for tab in self.tabs.values() {
-                    apply_webview_bg_color(&tab.webview, rgba);
-                }
-                if self.overlay_ready {
-                    if self.overlay_suspended {
-                        self.overlay_theme_dirty = true;
+            }
+            "get_settings" => {
+                self.send_json(self.settings_data_json());
+            }
+            "update_settings" => {
+                if let Some(raw_dir) = v.get("downloadDir").and_then(|x| x.as_str()) {
+                    let clean = config::normalize_download_dir(raw_dir);
+                    if clean.is_empty() {
+                        self.app_config.download_dir.clear();
+                        if let Ok(mut g) = self.download_dir_cfg.write() {
+                            g.clear();
+                        }
                     } else {
-                        self.send_overlay_json(json!({ "op": "oled", "oled": enabled }));
+                        let p = PathBuf::from(&clean);
+                        if p.is_absolute() && (p.is_dir() || fs::create_dir_all(&p).is_ok()) {
+                            let norm = strip_verbatim_prefix(p).display().to_string();
+                            self.app_config.download_dir = norm.clone();
+                            if let Ok(mut g) = self.download_dir_cfg.write() {
+                                *g = norm;
+                            }
+                        }
                     }
                 }
+                if let Some(ask) = v.get("askWhereToSave").and_then(|x| x.as_bool()) {
+                    self.app_config.ask_where_to_save = ask;
+                    self.ask_where_to_save.store(ask, Ordering::Relaxed);
+                }
+                if let Some(au) = v.get("autoUpdate").and_then(|x| x.as_bool()) {
+                    self.app_config.auto_update = au;
+                    self.auto_update_enabled.store(au, Ordering::Relaxed);
+                }
+                if let Some(sdns) = v.get("secureDns").and_then(|x| x.as_bool()) {
+                    self.app_config.secure_dns = sdns;
+                }
+                if let Some(oled) = v.get("oledBlack").and_then(|x| x.as_bool()) {
+                    self.apply_oled_setting(oled);
+                }
+                let _ = config::save_config(&self.data_root, &self.app_config);
+                self.send_json(self.settings_data_json());
+            }
+            "pick_download_folder" => {
+                let hwnd = self.main_hwnd.load(Ordering::Relaxed);
+                let picked = win_util::pick_folder_dialog(hwnd, "Scegli cartella download");
+                if let Some(p) = picked {
+                    let clean = strip_verbatim_prefix(p).display().to_string();
+                    self.app_config.download_dir = clean.clone();
+                    if let Ok(mut g) = self.download_dir_cfg.write() {
+                        *g = clean.clone();
+                    }
+                    let _ = config::save_config(&self.data_root, &self.app_config);
+                    self.send_json(json!({
+                        "op": "download-folder-picked",
+                        "ok": true,
+                        "path": clean
+                    }));
+                } else {
+                    self.send_json(json!({
+                        "op": "download-folder-picked",
+                        "ok": false,
+                        "path": self.app_config.download_dir
+                    }));
+                }
+                self.send_json(self.settings_data_json());
+            }
+            "open_download_in_folder" => {
+                let dl_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                let scope = v.get("scope").and_then(|x| x.as_u64()).unwrap_or(0);
+                let raw_path = v.get("path").and_then(|x| x.as_str()).unwrap_or("");
+                let resolved = if dl_id > 0 {
+                    self.downloads.lock().ok().and_then(|items| {
+                        items
+                            .iter()
+                            .find(|x| x.id == dl_id && (x.scope == scope || scope == 0))
+                            .map(|x| x.path.clone())
+                    })
+                } else if !raw_path.is_empty() {
+                    let cand = PathBuf::from(raw_path);
+                    let known = self
+                        .downloads
+                        .lock()
+                        .ok()
+                        .map(|items| items.iter().any(|x| x.path == cand))
+                        .unwrap_or(false);
+                    let in_dl_dir = cand.is_file() && {
+                        let def_dir = downloads_dir();
+                        let cfg_dir = if !self.app_config.download_dir.is_empty() {
+                            Some(PathBuf::from(&self.app_config.download_dir))
+                        } else {
+                            None
+                        };
+                        let canon_c = fs::canonicalize(&cand).ok();
+                        canon_c
+                            .as_ref()
+                            .map(|c| {
+                                let ok_def = fs::canonicalize(&def_dir)
+                                    .map(|d| c.starts_with(d))
+                                    .unwrap_or(false);
+                                let ok_cfg = cfg_dir
+                                    .as_ref()
+                                    .and_then(|p| fs::canonicalize(p).ok())
+                                    .map(|d| c.starts_with(d))
+                                    .unwrap_or(false);
+                                ok_def || ok_cfg
+                            })
+                            .unwrap_or(false)
+                    };
+                    if known || in_dl_dir {
+                        Some(cand)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                match resolved {
+                    Some(p) if p.is_file() => reveal_in_explorer(&p),
+                    _ => self.send_json(json!({ "op": "file-error" })),
+                }
+            }
+            "get_site_info" => {
+                let raw_tid = v.get("tabId").and_then(|x| x.as_u64()).unwrap_or(0);
+                let tid = if raw_tid > 0 { raw_tid } else { self.active_tab };
+                let (url, cert_bad) = self
+                    .tabs
+                    .get(&tid)
+                    .map(|t| (t.url.clone(), t.cert_bad))
+                    .unwrap_or_default();
+                let origin = config::normalize_origin(&url).unwrap_or_else(|| {
+                    let o = extract_origin(&url);
+                    if o.starts_with("http://") || o.starts_with("https://") {
+                        o
+                    } else {
+                        String::new()
+                    }
+                });
+                let host = shield::extract_host(&url).unwrap_or_default();
+                let is_https = url.to_ascii_lowercase().starts_with("https://");
+                let (shield_active, shield_lvl) = if !host.is_empty() {
+                    self.shield.is_active_for_host_tab(tid, &host)
+                } else {
+                    (false, self.shield.snapshot().level)
+                };
+                let shield_excluded = !host.is_empty() && shield_lvl > 0 && !shield_active;
+                let perms_map = self
+                    .site_perms
+                    .read()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let entry = perms_map.get(&origin);
+                let mic = config::perm_state_str(entry.and_then(|e| e.microphone));
+                let camera = config::perm_state_str(entry.and_then(|e| e.camera));
+                self.send_json(json!({
+                    "op": "site-info",
+                    "origin": origin,
+                    "host": host,
+                    "isHttps": is_https,
+                    "certBad": cert_bad,
+                    "shieldActive": shield_active,
+                    "shieldExcluded": shield_excluded,
+                    "mic": mic,
+                    "camera": camera,
+                    "savedPermissions": config::site_permissions_json(&perms_map)
+                }));
+            }
+            "set_site_permission" => {
+                let raw_origin = v.get("origin").and_then(|x| x.as_str()).unwrap_or("");
+                let perm_name = v.get("permission").and_then(|x| x.as_str()).unwrap_or("");
+                let state_str = v.get("state").and_then(|x| x.as_str()).unwrap_or("");
+                if let (Some(origin), Some(val)) = (
+                    config::normalize_origin(raw_origin),
+                    config::parse_perm_state(state_str),
+                ) {
+                    let kind_opt = match perm_name {
+                        "microphone" | "mic" => Some((1u8, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE)),
+                        "camera" => Some((2u8, COREWEBVIEW2_PERMISSION_KIND_CAMERA)),
+                        _ => None,
+                    };
+                    if let Some((kind_num, wv_kind)) = kind_opt {
+                        let updated_map = if let Ok(mut map) = self.site_perms.write() {
+                            if map.len() < 256 || map.contains_key(&origin) {
+                                let entry = map.entry(origin.clone()).or_default();
+                                if kind_num == 1 {
+                                    entry.microphone = val;
+                                } else {
+                                    entry.camera = val;
+                                }
+                                if entry.microphone.is_none() && entry.camera.is_none() {
+                                    map.remove(&origin);
+                                }
+                            }
+                            map.clone()
+                        } else {
+                            self.app_config.site_permissions.clone()
+                        };
+                        self.app_config.site_permissions = updated_map.clone();
+                        let _ = config::save_config(&self.data_root, &self.app_config);
+                        let wv_state = match val {
+                            Some(true) => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                            Some(false) => COREWEBVIEW2_PERMISSION_STATE_DENY,
+                            None => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                        };
+                        if let Some(tab) = self.tabs.values().find(|t| !t.private && !t.compat_tcp) {
+                            apply_profile_permission_state(&tab.webview.webview(), &origin, wv_kind, wv_state);
+                        }
+                        self.send_json(json!({
+                            "op": "site-permission-updated",
+                            "origin": origin,
+                            "permission": if kind_num == 1 { "microphone" } else { "camera" },
+                            "state": config::perm_state_str(val),
+                            "savedPermissions": config::site_permissions_json(&updated_map)
+                        }));
+                    }
+                }
+            }
+            "reset_site_permissions" => {
+                let raw_origin = v.get("origin").and_then(|x| x.as_str()).unwrap_or("");
+                if let Some(origin) = config::normalize_origin(raw_origin) {
+                    let updated_map = if let Ok(mut map) = self.site_perms.write() {
+                        map.remove(&origin);
+                        map.clone()
+                    } else {
+                        self.app_config.site_permissions.clone()
+                    };
+                    self.app_config.site_permissions = updated_map.clone();
+                    let _ = config::save_config(&self.data_root, &self.app_config);
+                    for tab in self.tabs.values_mut() {
+                        if extract_origin(&tab.url).eq_ignore_ascii_case(&origin) {
+                            tab.has_media_grant = false;
+                        }
+                    }
+                    if let Some(tab) = self.tabs.values().find(|t| !t.private && !t.compat_tcp) {
+                        for k in [
+                            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                            COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+                        ] {
+                            apply_profile_permission_state(
+                                &tab.webview.webview(),
+                                &origin,
+                                k,
+                                COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                            );
+                        }
+                    }
+                    self.send_json(json!({
+                        "op": "site-permissions-reset",
+                        "origin": origin,
+                        "savedPermissions": config::site_permissions_json(&updated_map)
+                    }));
+                }
+            }
+            "clear_site_data" => {
+                let raw_origin = v.get("origin").and_then(|x| x.as_str()).unwrap_or("");
+                let raw_host = v.get("host").and_then(|x| x.as_str()).unwrap_or("");
+                let origin = config::normalize_origin(raw_origin).unwrap_or_default();
+                let host = if !raw_host.is_empty() {
+                    config::normalize_domain(raw_host)
+                        .or_else(|| shield::extract_host(raw_host))
+                        .unwrap_or_default()
+                } else {
+                    shield::extract_host(&origin).unwrap_or_default()
+                };
+                let mut ok = false;
+                if !host.is_empty() || !origin.is_empty() {
+                    let cookie_uri = if !origin.is_empty() {
+                        origin.clone()
+                    } else {
+                        format!("https://{host}")
+                    };
+                    if let Some(tab) = self.tabs.values().find(|t| !t.private && !t.compat_tcp) {
+                        ok = clear_cookies_for_host(&tab.webview.webview(), &cookie_uri, &host);
+                    }
+                    let clear_js = r#"(function(){try{localStorage.clear();}catch(_e){}try{sessionStorage.clear();}catch(_e){}try{if(window.caches&&caches.keys){caches.keys().then(ks=>ks.forEach(k=>caches.delete(k))).catch(()=>{});}}catch(_e){}try{if(window.indexedDB&&indexedDB.databases){indexedDB.databases().then(dbs=>dbs.forEach(d=>{if(d&&d.name)indexedDB.deleteDatabase(d.name);})).catch(()=>{});}}catch(_e){}})();"#;
+                    for tab in self.tabs.values() {
+                        let tab_origin = config::normalize_origin(&tab.url).unwrap_or_default();
+                        let tab_host = shield::extract_host(&tab.url).unwrap_or_default();
+                        let matched = (!origin.is_empty() && tab_origin.eq_ignore_ascii_case(&origin))
+                            || (!host.is_empty()
+                                && (tab_host == host
+                                    || tab_host.ends_with(&format!(".{host}"))));
+                        if matched {
+                            let _ = tab.webview.evaluate_script(clear_js);
+                            ok = true;
+                        }
+                    }
+                }
+                self.send_json(json!({
+                    "op": "site-data-cleared",
+                    "ok": ok,
+                    "origin": origin
+                }));
             }
             "volatile-history" => {
                 let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -2210,6 +3362,11 @@ impl KaseApp {
                 if enabled {
                     delete_session_file(&self.data_root);
                     self.fav_cache.clear();
+                    self.downloads_history.clear();
+                    let _ = fs::remove_file(self.data_root.join("downloads_history.json"));
+                    if let Ok(mut inflight) = favicon_inflight_map().lock() {
+                        inflight.clear();
+                    }
                     let _ = fs::remove_dir_all(self.data_root.join("Favicons"));
                 }
             }
@@ -2501,7 +3658,7 @@ impl KaseApp {
                                     if started {
                                         let proxy_t = self.proxy.clone();
                                         std::thread::spawn(move || {
-                                            std::thread::sleep(Duration::from_millis(180));
+                                            std::thread::sleep(Duration::from_millis(350));
                                             let _ = proxy_t.send_event(IpcEvent::Internal(json!({
                                                 "op": "__panel_preview_timeout",
                                                 "seq": seq
@@ -2565,14 +3722,6 @@ impl KaseApp {
                 if lvl == 2 {
                     self.only_https.store(true, Ordering::Relaxed);
                 }
-            }
-            "scripts-block" => {
-                self.block_scripts = true;
-                self.apply_scripts_all();
-            }
-            "scripts-allow" => {
-                self.block_scripts = false;
-                self.apply_scripts_all();
             }
             "clear" => {
                 delete_session_file(&self.data_root);
@@ -2768,14 +3917,37 @@ impl KaseApp {
             }
             "overlay-tone" => {
                 let tone = v.get("tone").and_then(|x| x.as_str()).unwrap_or("moon");
+                let raw_accent = v.get("accent").and_then(|x| x.as_str()).unwrap_or("");
+                let accent = if raw_accent.len() == 7
+                    && raw_accent.starts_with('#')
+                    && raw_accent.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+                {
+                    raw_accent.to_ascii_lowercase()
+                } else {
+                    String::new()
+                };
                 if matches!(tone, "moon" | "ice" | "iris" | "rose") {
                     self.overlay_tone = tone.to_string();
+                    self.overlay_accent = accent.clone();
                     if self.overlay_ready {
                         if self.overlay_suspended {
                             self.overlay_theme_dirty = true;
                         } else {
-                            self.send_overlay_json(json!({ "op": "tone", "tone": tone }));
+                            self.send_overlay_json(
+                                json!({ "op": "tone", "tone": tone, "accent": accent }),
+                            );
                         }
+                    }
+                }
+            }
+            "overlay-motion" => {
+                let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(true);
+                self.overlay_motion = on;
+                if self.overlay_ready {
+                    if self.overlay_suspended {
+                        self.overlay_theme_dirty = true;
+                    } else {
+                        self.send_overlay_json(json!({ "op": "motion", "on": on }));
                     }
                 }
             }
@@ -2784,7 +3956,7 @@ impl KaseApp {
                 if !text.is_empty() && text.len() <= 16_384 {
                     let cleaned = self
                         .shield
-                        .strip_url_if_enabled(text)
+                        .strip_url_for_tab(self.active_tab, text)
                         .unwrap_or_else(|| text.to_string());
                     let _ = copy_text_to_clipboard(&cleaned);
                 }
@@ -2855,6 +4027,61 @@ impl KaseApp {
                 let action = v.get("action").and_then(|x| x.as_u64()).unwrap_or(0);
                 let dl_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
                 self.handle_downloads_cmd(scope, action, dl_id);
+            }
+            "retry_download" => {
+                let scope = v.get("scope").and_then(|x| x.as_u64()).unwrap_or(0);
+                let dl_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if dl_id > 0 {
+                    self.retry_download_direct(scope, dl_id);
+                }
+            }
+            "get_downloads_history" => {
+                self.sync_active_downloads_from_com();
+                self.record_all_unrecorded_session_downloads();
+                self.send_downloads_history();
+            }
+            "remove_download_history_item" => {
+                let target_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if target_id > 0 {
+                    self.downloads_history.retain(|e| e.id != target_id);
+                    save_downloads_history(&self.data_root, &self.downloads_history);
+                    self.send_downloads_history();
+                }
+            }
+            "clear_downloads_history" => {
+                self.downloads_history.clear();
+                save_downloads_history(&self.data_root, &self.downloads_history);
+                self.send_downloads_history();
+            }
+            "open_download_history_item" => {
+                let target_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                let mode = v.get("mode").and_then(|x| x.as_u64()).unwrap_or(2);
+                let path_opt = self
+                    .downloads_history
+                    .iter()
+                    .find(|e| e.id == target_id)
+                    .map(|e| PathBuf::from(&e.path));
+                match path_opt {
+                    Some(p) if p.is_file() => {
+                        if mode == 1 {
+                            if !open_file_default(&p) {
+                                self.send_json(json!({ "op": "file-error" }));
+                            }
+                        } else {
+                            reveal_in_explorer(&p);
+                        }
+                    }
+                    _ => {
+                        self.send_json(json!({ "op": "file-error" }));
+                        self.send_downloads_history();
+                    }
+                }
+            }
+            "retry_download_history_item" => {
+                let target_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if target_id > 0 {
+                    self.retry_download_from_history(target_id);
+                }
             }
             "note-load" => {
                 let note_path = self.data_root.join("KASE-note.dat");
@@ -3005,6 +4232,15 @@ impl KaseApp {
                 }
             }
             "update-check" => {
+                if let Some(staged) = &self.staged_update {
+                    self.send_json(json!({
+                        "op": "update-info",
+                        "status": "ready",
+                        "current": updater::CURRENT_VERSION,
+                        "version": staged.version
+                    }));
+                    return;
+                }
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     let info = updater::check_for_updates();
@@ -3014,8 +4250,76 @@ impl KaseApp {
                     })));
                 });
             }
+            "update-restart" => {
+                let Some(staged) = self.staged_update.clone() else {
+                    self.send_json(json!({
+                        "op": "update-info",
+                        "status": "error",
+                        "message": "Nessun aggiornamento pronto per il riavvio.",
+                        "current": updater::CURRENT_VERSION
+                    }));
+                    return;
+                };
+                if !updater::is_exe_dir_writable() {
+                    self.send_json(json!({
+                        "op": "update-info",
+                        "status": "not-writable",
+                        "version": staged.version,
+                        "releaseUrl": staged.release_url,
+                        "message": "La cartella di KASE non è scrivibile: scarica la nuova versione da GitHub.",
+                        "current": updater::CURRENT_VERSION
+                    }));
+                    return;
+                }
+                match updater::apply_staged_update(&staged, true) {
+                    Ok(()) => {
+                        self.update_apply_launched = true;
+                        let _ = self.proxy.send_event(IpcEvent::Internal(json!({
+                            "op": "__update_apply_exit"
+                        })));
+                    }
+                    Err(e) => {
+                        self.send_json(json!({
+                            "op": "update-info",
+                            "status": "error",
+                            "message": e,
+                            "current": updater::CURRENT_VERSION
+                        }));
+                    }
+                }
+            }
             "update-install" => {
-                let Some((url, sha)) = self.verified_update.clone() else {
+                if let Some(staged) = self.staged_update.clone() {
+                    if !updater::is_exe_dir_writable() {
+                        self.send_json(json!({
+                            "op": "update-info",
+                            "status": "not-writable",
+                            "version": staged.version,
+                            "releaseUrl": staged.release_url,
+                            "message": "La cartella di KASE non è scrivibile: scarica la nuova versione da GitHub.",
+                            "current": updater::CURRENT_VERSION
+                        }));
+                        return;
+                    }
+                    match updater::apply_staged_update(&staged, true) {
+                        Ok(()) => {
+                            self.update_apply_launched = true;
+                            let _ = self.proxy.send_event(IpcEvent::Internal(json!({
+                                "op": "__update_apply_exit"
+                            })));
+                        }
+                        Err(e) => {
+                            self.send_json(json!({
+                                "op": "update-info",
+                                "status": "error",
+                                "message": e,
+                                "current": updater::CURRENT_VERSION
+                            }));
+                        }
+                    }
+                    return;
+                }
+                let Some((ver, url, sha)) = self.verified_update.clone() else {
                     self.send_json(json!({
                         "op": "update-info",
                         "status": "error",
@@ -3024,9 +4328,21 @@ impl KaseApp {
                     }));
                     return;
                 };
+                if !updater::is_exe_dir_writable() {
+                    self.send_json(json!({
+                        "op": "update-info",
+                        "status": "not-writable",
+                        "version": ver,
+                        "releaseUrl": updater::OFFICIAL_RELEASES_PAGE,
+                        "message": "La cartella di KASE non è scrivibile: scarica la nuova versione da GitHub.",
+                        "current": updater::CURRENT_VERSION
+                    }));
+                    return;
+                }
                 let proxy = self.proxy.clone();
+                let data_root = self.data_root.clone();
                 std::thread::spawn(move || {
-                    match updater::download_and_schedule_update(&url, &sha) {
+                    match updater::download_and_schedule_update(&data_root, &ver, &url, &sha) {
                         Ok(()) => {
                             let _ = proxy.send_event(IpcEvent::Internal(json!({
                                 "op": "__update_apply_exit"
@@ -3138,34 +4454,124 @@ impl KaseApp {
                 for u in pending {
                     self.send_json(json!({ "op": "open-external-url", "url": u }));
                 }
-            }
-            "memory-0" => {
-                self.memory_mode = 0;
-                self.mem_tick_enabled
-                    .store(self.app_config.discard_mins > 0, Ordering::Relaxed);
-                for tab in self.tabs.values_mut() {
-                    tab.suspend_pending = false;
-                    if tab.suspended {
-                        unsafe {
-                            if let Ok(w3) = tab.webview.webview().cast::<ICoreWebView2_3>() {
-                                let _ = w3.Resume();
+                if !self.bg_updater_started {
+                    self.bg_updater_started = true;
+                    let proxy = self.proxy.clone();
+                    let data_root = self.data_root.clone();
+                    let auto_en = self.auto_update_enabled.clone();
+                    let last_chk = self.last_update_check_ms.clone();
+                    let inflight = self.update_check_inflight.clone();
+                    let shut = self.shutting_down.clone();
+                    std::thread::spawn(move || {
+                        let init_delay = std::env::var("KASE_TEST_UPDATE_DELAY_SECS")
+                            .ok()
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .map(|n| n.min(60))
+                            .unwrap_or(8);
+                        for _ in 0..init_delay {
+                            if shut.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                        const COOLDOWN_MS: u64 = 6 * 60 * 60 * 1000;
+                        let is_mock = updater::is_test_mock_enabled();
+                        loop {
+                            if shut.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if auto_en.load(Ordering::Relaxed) {
+                                let now_ms = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                let prev_ms = last_chk.load(Ordering::Relaxed);
+                                let due = is_mock
+                                    || prev_ms == 0
+                                    || now_ms.saturating_sub(prev_ms) >= COOLDOWN_MS;
+                                if due
+                                    && inflight
+                                        .compare_exchange(
+                                            false,
+                                            true,
+                                            Ordering::Acquire,
+                                            Ordering::Relaxed,
+                                        )
+                                        .is_ok()
+                                {
+                                    let info = updater::check_for_updates();
+                                    last_chk.store(now_ms, Ordering::Relaxed);
+                                    let _ = proxy.send_event(IpcEvent::Internal(json!({
+                                        "op": "__update_bg_checked",
+                                        "ts": now_ms
+                                    })));
+                                    let status = info
+                                        .get("status")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("");
+                                    if status == "available" {
+                                        let ver = info
+                                            .get("version")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let url = info
+                                            .get("url")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("")
+                                            .to_string();
+                                        let sha = info
+                                            .get("sha256")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("")
+                                            .to_string();
+                                        if !updater::is_exe_dir_writable() {
+                                            let _ = proxy.send_event(IpcEvent::Internal(json!({
+                                                "op": "__update_forward",
+                                                "payload": {
+                                                    "op": "update-info",
+                                                    "status": "not-writable",
+                                                    "version": ver,
+                                                    "releaseUrl": updater::OFFICIAL_RELEASES_PAGE,
+                                                    "message": "La cartella di KASE non è scrivibile: scarica la nuova versione da GitHub.",
+                                                    "current": updater::CURRENT_VERSION
+                                                }
+                                            })));
+                                        } else if let Ok(staged) =
+                                            updater::stage_update(&data_root, &ver, &url, &sha)
+                                        {
+                                            let _ = proxy.send_event(IpcEvent::Internal(json!({
+                                                "op": "__update_staged",
+                                                "version": staged.version,
+                                                "stagedExe": staged.staged_exe.display().to_string(),
+                                                "stageDir": staged.stage_dir.display().to_string(),
+                                                "releaseUrl": staged.release_url
+                                            })));
+                                            inflight.store(false, Ordering::Release);
+                                            return;
+                                        }
+                                    }
+                                    inflight.store(false, Ordering::Release);
+                                }
+                            }
+                            if is_mock {
+                                for _ in 0..2 {
+                                    if shut.load(Ordering::Relaxed) {
+                                        return;
+                                    }
+                                    std::thread::sleep(Duration::from_secs(1));
+                                }
+                            } else {
+                                for _ in 0..60 {
+                                    if shut.load(Ordering::Relaxed) {
+                                        return;
+                                    }
+                                    std::thread::sleep(Duration::from_secs(1));
+                                }
                             }
                         }
-                        tab.suspended = false;
-                    }
-                    if tab.low_memory {
-                        let _ = tab.webview.set_memory_usage_level(MemoryUsageLevel::Normal);
-                        tab.low_memory = false;
-                    }
+                    });
                 }
-            }
-            "memory-1" => {
-                self.memory_mode = 1;
-                self.mem_tick_enabled.store(true, Ordering::Relaxed);
-            }
-            "memory-2" => {
-                self.memory_mode = 2;
-                self.mem_tick_enabled.store(true, Ordering::Relaxed);
             }
             "tray-it" | "tray-en" | "tray-ru" => {}
             _ => {}
@@ -3249,6 +4655,46 @@ impl KaseApp {
                 std::thread::spawn(|| {
                     win_util::trim_working_set_safe();
                 });
+            }
+            "__overlay_reveal_fallback" => {
+                let seq = v.get("seq").and_then(|x| x.as_u64()).unwrap_or(0);
+                self.reveal_overlay_now(seq);
+            }
+            "__overlay_suspend_due" => {
+                let gen = v.get("gen").and_then(|x| x.as_u64()).unwrap_or(0);
+                if gen != self.overlay_suspend_gen.load(Ordering::Acquire) {
+                    return;
+                }
+                if self.overlay_mode == 0
+                    && self.overlay_ready
+                    && !self.overlay_suspended
+                    && !self.overlay_suspend_pending
+                {
+                    if let Some(ov_wv) = &self.overlay_webview {
+                        let p_sus = self.proxy.clone();
+                        let initiated = unsafe {
+                            ov_wv
+                                .webview()
+                                .cast::<ICoreWebView2_3>()
+                                .and_then(|w3| {
+                                    let h = TrySuspendCompletedHandler::create(Box::new(
+                                        move |err, is_ok| {
+                                            let _ = p_sus.send_event(IpcEvent::Internal(json!({
+                                                "op": "__overlay_suspend_done",
+                                                "ok": err.is_ok() && is_ok
+                                            })));
+                                            Ok(())
+                                        },
+                                    ));
+                                    w3.TrySuspend(&h)
+                                })
+                                .is_ok()
+                        };
+                        if initiated {
+                            self.overlay_suspend_pending = true;
+                        }
+                    }
+                }
             }
             "__overlay_suspend_done" => {
                 let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -3376,6 +4822,7 @@ impl KaseApp {
                 let active = self.active_tab;
                 let occluded = self.last_sent_occluded;
                 let mem_off = self.app_config.sleep_mins == 0;
+                let mut needs_repaint = false;
                 if let Some(tab) = self.tabs.get_mut(&id) {
                     tab.suspend_pending = false;
                     if ok {
@@ -3384,10 +4831,24 @@ impl KaseApp {
                                 if let Ok(w3) = tab.webview.webview().cast::<ICoreWebView2_3>() {
                                     let _ = w3.Resume();
                                 }
+                                let ctrl = tab.webview.controller();
+                                if tab.visible || (id == active && !occluded) {
+                                    let _ = ctrl.SetIsVisible(true);
+                                    let _ = ctrl.NotifyParentWindowPositionChanged();
+                                    needs_repaint = true;
+                                }
                             }
                             tab.suspended = false;
                         } else {
                             tab.suspended = true;
+                        }
+                    }
+                }
+                if needs_repaint {
+                    #[cfg(target_os = "windows")]
+                    if let Some(w) = &self.window {
+                        if let Some(raw) = get_window_hwnd(w) {
+                            win_util::invalidate_hwnd(raw);
                         }
                     }
                 }
@@ -3415,6 +4876,48 @@ impl KaseApp {
                     "error": v.get("error").cloned().unwrap_or(Value::Null)
                 }));
             }
+            "__update_bg_checked" => {
+                if let Some(ts) = v.get("ts").and_then(|x| x.as_u64()) {
+                    self.app_config.last_update_check_ms = ts;
+                    let _ = config::save_config(&self.data_root, &self.app_config);
+                }
+            }
+            "__update_staged" => {
+                let version = v
+                    .get("version")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let staged_exe = v
+                    .get("stagedExe")
+                    .and_then(|x| x.as_str())
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                let stage_dir = v
+                    .get("stageDir")
+                    .and_then(|x| x.as_str())
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                let release_url = v
+                    .get("releaseUrl")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or(updater::OFFICIAL_RELEASES_PAGE)
+                    .to_string();
+                if !version.is_empty() && staged_exe.is_file() {
+                    self.staged_update = Some(updater::StagedUpdate {
+                        version: version.clone(),
+                        staged_exe,
+                        stage_dir,
+                        release_url,
+                    });
+                    self.send_json(json!({
+                        "op": "update-info",
+                        "status": "ready",
+                        "current": updater::CURRENT_VERSION,
+                        "version": version
+                    }));
+                }
+            }
             "__update_forward" => {
                 if let Some(payload) = v.get("payload") {
                     let status = payload
@@ -3422,6 +4925,10 @@ impl KaseApp {
                         .and_then(|x| x.as_str())
                         .unwrap_or("");
                     if status == "available" {
+                        let ver = payload
+                            .get("version")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("");
                         let url = payload
                             .get("url")
                             .and_then(|x| x.as_str())
@@ -3430,19 +4937,26 @@ impl KaseApp {
                             .get("sha256")
                             .and_then(|x| x.as_str())
                             .unwrap_or("");
-                        if updater::is_allowed_release_url(url) && updater::is_valid_sha256(sha) {
-                            self.verified_update =
-                                Some((url.to_string(), sha.trim().to_ascii_lowercase()));
+                        if !ver.is_empty()
+                            && updater::is_allowed_release_url(url)
+                            && updater::is_valid_sha256(sha)
+                        {
+                            self.verified_update = Some((
+                                ver.to_string(),
+                                url.to_string(),
+                                sha.trim().to_ascii_lowercase(),
+                            ));
                         } else {
                             self.verified_update = None;
                         }
-                    } else {
+                    } else if status != "not-writable" {
                         self.verified_update = None;
                     }
                     self.send_json(payload.clone());
                 }
             }
             "__update_apply_exit" => {
+                self.update_apply_launched = true;
                 self.shutting_down.store(true, Ordering::Relaxed);
                 if let Some(chrome) = &self.chrome {
                     let _ = chrome.evaluate_script(
@@ -3509,7 +5023,7 @@ impl KaseApp {
                 let Some(bytes) = decode_base64(data_b64) else {
                     return;
                 };
-                let Some((mime, _ext)) = favicon_cache::detect_safe_raster(&bytes) else {
+                let Some((mime, _ext)) = favicon_cache::is_valid_favicon_raster(&bytes) else {
                     return;
                 };
                 if !is_private && !self.volatile_history.load(Ordering::Relaxed) {
@@ -3543,6 +5057,7 @@ impl KaseApp {
                         }
                         tab.url = url;
                         tab.busy = true;
+                        tab.cert_bad = false;
                     }
                     self.send_tab_state(id, 0, true);
                     self.send_shield_stats(id);
@@ -3566,6 +5081,36 @@ impl KaseApp {
                     }
                 }
             }
+            "__cert_err" => {
+                let req_url = v.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let host = v.get("host").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let reason = v.get("reason").and_then(|x| x.as_i64()).unwrap_or(5);
+                let mut should_emit = None;
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    let tab_host = shield::extract_host(&tab.url)
+                        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if tab_host.is_empty() || tab_host.eq_ignore_ascii_case(&host) {
+                        tab.cert_bad = true;
+                        tab.busy = false;
+                        tab.pending_cert_err = Some((req_url.clone(), host.clone(), reason));
+                        should_emit = Some((tab.can_back, tab.can_next));
+                    }
+                }
+                if let Some((can_back, can_next)) = should_emit {
+                    self.send_json(json!({
+                        "op": "network",
+                        "id": id,
+                        "err_type": "cert",
+                        "reason": reason,
+                        "certError": true,
+                        "host": host,
+                        "back": can_back,
+                        "next": can_next,
+                        "url": req_url
+                    }));
+                }
+            }
             "__completed" => {
                 let success = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
                 let reason = v.get("reason").and_then(|x| x.as_i64()).unwrap_or(0);
@@ -3575,16 +5120,43 @@ impl KaseApp {
                     let url = tab.url.clone();
                     let can_back = tab.can_back;
                     let can_next = tab.can_next;
-                    // Ignora 0 (HTTP 4xx/5xx come Cloudflare 403/503 o 404), 9 (ConnectionAborted) e 14 (OperationCanceled).
-                    if success || reason == 0 || reason == 9 || reason == 14 || http_status >= 400 {
+                    let pending_cert = tab.pending_cert_err.take();
+                    if success {
+                        tab.cert_bad = false;
+                        if !url.is_empty() && !url.starts_with("about:") {
+                            tab.has_rendered_content = true;
+                        }
                         self.send_tab_state(id, 1, true);
-                    } else {
-                        let is_cert_error = (1..=5).contains(&reason);
+                    } else if let Some((c_url, c_host, c_reason)) = pending_cert {
+                        tab.cert_bad = true;
                         self.send_json(json!({
                             "op": "network",
                             "id": id,
+                            "err_type": "cert",
+                            "reason": c_reason,
+                            "certError": true,
+                            "host": c_host,
+                            "back": can_back,
+                            "next": can_next,
+                            "url": c_url
+                        }));
+                    } else if reason == 9 || reason == 14 || http_status >= 400 {
+                        // Preserva risposte HTTP 4xx/5xx reali (es. Cloudflare 403/503 o 404) e navigazioni annullate (9/14).
+                        tab.cert_bad = false;
+                        self.send_tab_state(id, 1, true);
+                    } else {
+                        let is_cert_error = (1..=5).contains(&reason);
+                        tab.cert_bad = is_cert_error;
+                        let host = shield::extract_host(&url)
+                            .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+                            .unwrap_or_default();
+                        self.send_json(json!({
+                            "op": "network",
+                            "id": id,
+                            "err_type": if is_cert_error { "cert" } else { "network" },
                             "reason": reason,
                             "certError": is_cert_error,
+                            "host": host,
                             "back": can_back,
                             "next": can_next,
                             "url": url
@@ -3637,6 +5209,22 @@ impl KaseApp {
                     }
                 }
             }
+            "__gpu_reset" | "__power_resume" => {
+                self.force_repaint_active_tab();
+            }
+            "__perm_auto_grant" => {
+                let kind = v.get("kind").and_then(|x| x.as_u64()).unwrap_or(1) as u8;
+                let origin = v.get("origin").and_then(|x| x.as_str()).unwrap_or("");
+                if let Some(tab) = self.tabs.get_mut(&id) {
+                    tab.has_media_grant = true;
+                }
+                self.send_json(json!({
+                    "op": "grant",
+                    "id": id,
+                    "media": kind,
+                    "origin": origin
+                }));
+            }
             "__crashed" => {
                 if self.fullscreen_tab == Some(id) {
                     self.exit_fullscreen_if_active();
@@ -3649,11 +5237,29 @@ impl KaseApp {
                         self.send_json(json!({ "op": "overlay-suggest-close" }));
                     }
                 }
+                let crashed_info = self
+                    .tabs
+                    .get(&id)
+                    .map(|t| (t.url.clone(), t.private, t.compat_tcp));
+                let was_active = self.active_tab == id;
                 drain_pending_perms(Some(id));
                 self.tabs.remove(&id);
                 self.shield.remove_tab(id);
                 self.purge_tab_downloads(id);
-                if self.active_tab == id {
+                if let Some((url, private, compat_tcp)) = crashed_info {
+                    let can_auto_reload = Self::is_allowed_web_url(&url)
+                        && self
+                            .last_crash_reload
+                            .get(&id)
+                            .map(|t| t.elapsed() >= Duration::from_secs(10))
+                            .unwrap_or(true);
+                    if can_auto_reload {
+                        self.last_crash_reload.insert(id, Instant::now());
+                        self.open_or_navigate_tab(id, url, private, compat_tcp, !was_active);
+                        return;
+                    }
+                }
+                if was_active {
                     self.active_tab = 0;
                 }
                 self.update_layout(false);
@@ -3679,12 +5285,42 @@ impl KaseApp {
                 self.send_json(json!({ "op": "download-blocked" }));
             }
             "__dl_started" => {
+                let scope = v.get("scope").and_then(|x| x.as_u64()).unwrap_or(0);
+                let tab_id = v.get("tab_id").and_then(|x| x.as_u64()).unwrap_or(0);
                 self.send_download_badge();
-                self.send_json(json!({ "op": "transfer-dirty" }));
+                self.push_downloads_batch(scope);
+                if tab_id > 0 {
+                    if let Some(tab) = self.tabs.get(&tab_id) {
+                        if !tab.has_rendered_content && !tab.can_back {
+                            self.send_json(json!({ "op": "download-tab-close", "id": tab_id }));
+                        }
+                    }
+                }
+            }
+            "__dl_progress" => {
+                let scope = v.get("scope").and_then(|x| x.as_u64()).unwrap_or(0);
+                self.send_download_badge();
+                self.push_downloads_batch(scope);
             }
             "__dl_done" => {
-                self.send_download_badge();
-                self.send_json(json!({ "op": "transfer-dirty" }));
+                let ok = v.get("completed").and_then(|x| x.as_bool()).unwrap_or(false);
+                let scope = v.get("scope").and_then(|x| x.as_u64()).unwrap_or(0);
+                let dl_id = v.get("dlId").and_then(|x| x.as_u64()).unwrap_or(0);
+                if dl_id > 0 {
+                    self.record_concluded_download(dl_id, scope);
+                } else {
+                    self.record_all_unrecorded_session_downloads();
+                }
+                self.send_download_badge_completed(ok);
+                self.push_downloads_batch(scope);
+                let tab_id = v.get("tab_id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if tab_id > 0 {
+                    if let Some(tab) = self.tabs.get(&tab_id) {
+                        if !tab.has_rendered_content && !tab.can_back {
+                            self.send_json(json!({ "op": "download-tab-close", "id": tab_id }));
+                        }
+                    }
+                }
             }
             "__fullscreen" => {
                 let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -3904,11 +5540,20 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
 
         win_util::set_oled_black_flag(self.app_config.oled_black);
         apply_native_win11_frame(&window);
+        if let Some(h) = get_window_hwnd(&window) {
+            self.main_hwnd.store(h, Ordering::Relaxed);
+        }
         let proxy_appcmd = self.proxy.clone();
         win_util::set_appcommand_handler(move |dir| {
             let _ = proxy_appcmd.send_event(IpcEvent::Internal(json!({
                 "op": "__mouse_nav",
                 "dir": dir
+            })));
+        });
+        let proxy_resume = self.proxy.clone();
+        win_util::set_power_resume_handler(move || {
+            let _ = proxy_resume.send_event(IpcEvent::Internal(json!({
+                "op": "__power_resume"
             })));
         });
 
@@ -3921,6 +5566,7 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
         let volatile_proto = self.volatile_history.clone();
         let custom_bg_proto = self.custom_bg_mem.clone();
         let tab_preview_proto = self.tab_preview_mem.clone();
+        let proxy_proto = self.proxy.clone();
         let proxy = self.proxy.clone();
         let proxy_key = self.proxy.clone();
         let shutting_down_ipc = self.shutting_down.clone();
@@ -4036,8 +5682,39 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                         }
                         return;
                     }
-                    // Cache locale persistente (RAM + disco LRU). ZERO richieste di rete esterne.
-                    if let Some((bytes, mime)) = fav_cache_proto.get(&host) {
+                    // Cache locale persistente (RAM + disco LRU) con alias CDN e fallback gerarchico sul root domain.
+                    let mut cached_hit = fav_cache_proto.get(&host);
+                    if cached_hit.is_none() {
+                        if let Some(alias) = favicon_cache::cdn_favicon_alias(&host) {
+                            cached_hit = fav_cache_proto.get(alias);
+                        }
+                    }
+                    if cached_hit.is_none() {
+                        let root = shield::registrable_domain(&host);
+                        let mut cur: &str = &host;
+                        while let Some((_, parent)) = cur.split_once('.') {
+                            let norm_p = favicon_cache::normalize_host(parent);
+                            if !favicon_cache::is_safe_host(&norm_p) {
+                                break;
+                            }
+                            if let Some(hit) = fav_cache_proto.get(&norm_p) {
+                                cached_hit = Some(hit);
+                                break;
+                            }
+                            if !root.is_empty() && norm_p.eq_ignore_ascii_case(&root) {
+                                break;
+                            }
+                            cur = parent;
+                        }
+                        if cached_hit.is_none()
+                            && !root.is_empty()
+                            && !root.eq_ignore_ascii_case(&host)
+                            && favicon_cache::is_safe_host(&root)
+                        {
+                            cached_hit = fav_cache_proto.get(&root);
+                        }
+                    }
+                    if let Some((bytes, mime)) = cached_hit {
                         if let Ok(resp) = Response::builder()
                             .status(200)
                             .header("Content-Type", mime)
@@ -4047,6 +5724,23 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                             responder.respond(resp);
                         }
                         return;
+                    }
+                    // Cache miss su scheda ripristinata/lazy: avvia backfill HTTPS asincrono (deduplicato)
+                    // cosi' la favicon reale arriva via tab-favicon senza dover cliccare la scheda.
+                    let is_local_host = favicon_cache::is_local_or_private_host(&host);
+                    if !is_local_host && !volatile_proto.load(Ordering::Relaxed) {
+                        let fetch_host = favicon_cache::cdn_favicon_alias(&host)
+                            .unwrap_or(&host)
+                            .to_string();
+                        spawn_favicon_https_fallback(
+                            0,
+                            format!("https://{fetch_host}/"),
+                            fetch_host,
+                            String::new(),
+                            proxy_proto.clone(),
+                            Some(fav_cache_proto.clone()),
+                            volatile_proto.clone(),
+                        );
                     }
                     if let Ok(resp) = Response::builder()
                         .status(404)
@@ -4283,7 +5977,26 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
                         }
                     }
                 }
+                if !minimized {
+                    if let Some(tab) = self.tabs.get_mut(&self.active_tab) {
+                        Self::resume_tab_if_needed(tab);
+                        tab.dirty_bounds = true;
+                    }
+                }
                 self.update_layout(!minimized);
+                if !minimized {
+                    if let Some(tab) = self.tabs.get(&self.active_tab) {
+                        if tab.visible {
+                            unsafe {
+                                let _ = tab.webview.controller().SetIsVisible(true);
+                            }
+                        }
+                    }
+                    let hwnd = self.main_hwnd.load(Ordering::Relaxed);
+                    if hwnd != 0 {
+                        win_util::invalidate_hwnd(hwnd);
+                    }
+                }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.update_layout(true);
@@ -4302,7 +6015,11 @@ impl ApplicationHandler<IpcEvent> for KaseApp {
             }
             WindowEvent::Occluded(occ) => {
                 self.occluded = occ;
-                self.update_layout(false);
+                if !occ {
+                    self.force_repaint_active_tab();
+                } else {
+                    self.update_layout(false);
+                }
             }
             WindowEvent::Focused(focused) => {
                 self.sync_foreground_focus();
@@ -4453,6 +6170,7 @@ impl KaseApp {
                         .webview()
                         .add_ProcessFailed(&ov_crash_h, &mut ov_crash_token);
                 }
+                apply_webview_bg_color(&wv, (0, 0, 0, 0));
                 let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
                 let _ = wv.set_visible(false);
                 (Some(ov_win), Some(wv))
@@ -4485,15 +6203,6 @@ fn apply_webview_bg_color(wv: &WebView, rgba: (u8, u8, u8, u8)) {
     }
 }
 
-fn apply_script_setting(webview: &WebView, enabled: bool) -> bool {
-    unsafe {
-        webview
-            .webview()
-            .Settings()
-            .and_then(|s| s.SetIsScriptEnabled(enabled))
-            .is_ok()
-    }
-}
 
 fn attach_accelerator_handler(
     controller: &ICoreWebView2Controller,
@@ -4600,6 +6309,11 @@ fn emit_favicon_if_valid(
     let Some((mime, _ext)) = favicon_cache::detect_safe_raster(&bytes) else {
         return false;
     };
+    if let Some((w, h)) = favicon_cache::raster_dimensions(&bytes) {
+        if w < 8 || h < 8 {
+            return false;
+        }
+    }
     if !is_private {
         if let Some(cache) = direct_cache {
             let _ = cache.put(host, bytes.clone());
@@ -4617,17 +6331,99 @@ fn emit_favicon_if_valid(
     true
 }
 
+fn spawn_favicon_https_fallback(
+    tab_id: u64,
+    page_url: String,
+    host: String,
+    favicon_uri: String,
+    proxy: EventLoopProxy<IpcEvent>,
+    direct_cache: Option<Arc<favicon_cache::FaviconCache>>,
+    volatile_history: Arc<AtomicBool>,
+) {
+    if volatile_history.load(Ordering::Relaxed) {
+        return;
+    }
+    let uri_trim = favicon_uri.trim();
+    let inflight_key = if uri_trim.is_empty() {
+        format!("{host}|0")
+    } else {
+        format!("{host}|{uri_trim}")
+    };
+    let ttl = if uri_trim.is_empty() {
+        Duration::from_secs(45)
+    } else {
+        Duration::from_secs(180)
+    };
+    let should_fetch = favicon_inflight_map()
+        .lock()
+        .ok()
+        .map(|mut map| {
+            let now = Instant::now();
+            if let Some(prev) = map.get(&inflight_key) {
+                if now.duration_since(*prev) < ttl {
+                    return false;
+                }
+            }
+            if map.len() > 512 {
+                map.clear();
+            }
+            map.insert(inflight_key, now);
+            true
+        })
+        .unwrap_or(false);
+    if !should_fetch {
+        return;
+    }
+    std::thread::spawn(move || {
+        if volatile_history.load(Ordering::Relaxed) {
+            return;
+        }
+        let cdn_alias = favicon_cache::cdn_favicon_alias(&host);
+        if let (Some(alias), Some(cache)) = (cdn_alias, &direct_cache) {
+            if let Some((cached_bytes, _)) = cache.get(alias) {
+                if emit_favicon_if_valid(tab_id, false, &host, cached_bytes, &proxy, &direct_cache) {
+                    return;
+                }
+            }
+        }
+        let reg = cdn_alias.unwrap_or_else(|| shield::registrable_domain(&host));
+        if !reg.is_empty() && !reg.eq_ignore_ascii_case(&host) {
+            if let Some(ref cache) = direct_cache {
+                if let Some((cached_root, _)) = cache.get(reg) {
+                    if emit_favicon_if_valid(tab_id, false, &host, cached_root, &proxy, &direct_cache)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some((bytes, from_root)) =
+            favicon_cache::fetch_favicon_with_html_fallback(&page_url, &host, &favicon_uri, reg)
+        {
+            let bytes_root = if from_root { Some(bytes.clone()) } else { None };
+            if emit_favicon_if_valid(tab_id, false, &host, bytes, &proxy, &direct_cache) {
+                if let (Some(br), Some(cache)) = (bytes_root, &direct_cache) {
+                    if !reg.is_empty() && cache.get(reg).is_none() {
+                        let _ = cache.put(reg, br);
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn request_tab_favicon(
     tab_id: u64,
     is_private: bool,
     wv: &ICoreWebView2,
     proxy: EventLoopProxy<IpcEvent>,
     direct_cache: Option<Arc<favicon_cache::FaviconCache>>,
+    volatile_history: Arc<AtomicBool>,
 ) {
     let Ok(wv15) = wv.cast::<ICoreWebView2_15>() else {
         return;
     };
-    let host = unsafe {
+    let (page_url, host) = unsafe {
         let mut uri_ptr = windows::core::PWSTR::null();
         if wv.Source(&mut uri_ptr).is_err() || uri_ptr.is_null() {
             return;
@@ -4640,7 +6436,7 @@ fn request_tab_favicon(
             Some(h) => {
                 let norm = favicon_cache::normalize_host(&h);
                 if favicon_cache::is_safe_host(&norm) {
-                    norm
+                    (src, norm)
                 } else {
                     return;
                 }
@@ -4648,10 +6444,47 @@ fn request_tab_favicon(
             None => return,
         }
     };
+    let favicon_uri = unsafe {
+        let mut fav_ptr = windows::core::PWSTR::null();
+        if wv15.FaviconUri(&mut fav_ptr).is_ok() && !fav_ptr.is_null() {
+            take_pwstr(fav_ptr)
+        } else {
+            String::new()
+        }
+    };
+    // Se FaviconUri è vuoto o interno (chrome://, edge://, about:), GetFavicon() restituirebbe solo
+    // il globo 16×16 predefinito di Chromium: salta GetFavicon e usa subito il fallback CDN alias / HTML <link>.
+    let furi_trim = favicon_uri.trim();
+    let furi_low = furi_trim.to_ascii_lowercase();
+    let is_web_fav_uri = furi_low.starts_with("http://")
+        || furi_low.starts_with("https://")
+        || furi_low.starts_with("data:image/");
+    if furi_trim.is_empty() || !is_web_fav_uri {
+        if !is_private {
+            spawn_favicon_https_fallback(
+                tab_id,
+                page_url,
+                host,
+                String::new(),
+                proxy,
+                direct_cache,
+                volatile_history,
+            );
+        }
+        return;
+    }
     let wv15_fb = wv15.clone();
+    let page_url_fb = page_url.clone();
+    let page_url_fb2 = page_url.clone();
     let host_fb = host.clone();
+    let host_fb2 = host.clone();
+    let furi_outer = favicon_uri.clone();
     let proxy_fb = proxy.clone();
+    let proxy_fb2 = proxy.clone();
     let cache_fb = direct_cache.clone();
+    let cache_fb2 = direct_cache.clone();
+    let vol_fb = volatile_history.clone();
+    let vol_fb2 = volatile_history.clone();
     let handler = GetFaviconCompletedHandler::create(Box::new(move |hr, stream_opt| {
         if hr.is_ok() {
             if let Some(stream) = stream_opt {
@@ -4672,37 +6505,501 @@ fn request_tab_favicon(
             }
         }
         // Fallback JPEG per icone che non restituiscono uno stream PNG valido.
+        let pu_fb = page_url_fb.clone();
         let h_fb = host_fb.clone();
         let p_fb = proxy_fb.clone();
         let c_fb = cache_fb.clone();
+        let furi_fb = favicon_uri.clone();
+        let v_fb = vol_fb.clone();
         let fallback_handler = GetFaviconCompletedHandler::create(Box::new(move |hr2, s2_opt| {
-            if hr2.is_err() {
-                return Ok(());
+            let mut got = false;
+            if hr2.is_ok() {
+                if let Some(s2) = s2_opt {
+                    if let Some(bytes2) =
+                        win_util::read_com_istream_limited(&s2, favicon_cache::MAX_FAVICON_BYTES)
+                    {
+                        got = emit_favicon_if_valid(tab_id, is_private, &h_fb, bytes2, &p_fb, &c_fb);
+                    }
+                }
             }
-            let Some(s2) = s2_opt else {
-                return Ok(());
-            };
-            let Some(bytes2) =
-                win_util::read_com_istream_limited(&s2, favicon_cache::MAX_FAVICON_BYTES)
-            else {
-                return Ok(());
-            };
-            let _ = emit_favicon_if_valid(tab_id, is_private, &h_fb, bytes2, &p_fb, &c_fb);
+            if !got && !is_private {
+                spawn_favicon_https_fallback(
+                    tab_id,
+                    pu_fb.clone(),
+                    h_fb.clone(),
+                    furi_fb.clone(),
+                    p_fb.clone(),
+                    c_fb.clone(),
+                    v_fb.clone(),
+                );
+            }
             Ok(())
         }));
-        unsafe {
-            let _ = wv15_fb.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_JPEG, &fallback_handler);
+        let started = unsafe {
+            wv15_fb
+                .GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_JPEG, &fallback_handler)
+                .is_ok()
+        };
+        if !started && !is_private {
+            spawn_favicon_https_fallback(
+                tab_id,
+                page_url_fb.clone(),
+                host_fb.clone(),
+                favicon_uri.clone(),
+                proxy_fb.clone(),
+                cache_fb.clone(),
+                vol_fb.clone(),
+            );
         }
         Ok(())
     }));
-    unsafe {
-        let _ = wv15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler);
+    let started = unsafe {
+        wv15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler)
+            .is_ok()
+    };
+    if !started && !is_private {
+        spawn_favicon_https_fallback(
+            tab_id,
+            page_url_fb2,
+            host_fb2,
+            furi_outer,
+            proxy_fb2,
+            cache_fb2,
+            vol_fb2,
+        );
     }
 }
 
+fn apply_profile_permission_state(
+    wv: &ICoreWebView2,
+    origin: &str,
+    kind: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND,
+    state: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_STATE,
+) {
+    unsafe {
+        if let Ok(wv13) = wv.cast::<ICoreWebView2_13>() {
+            if let Ok(profile) = wv13.Profile() {
+                if let Ok(p4) = profile.cast::<ICoreWebView2Profile4>() {
+                    let hs = HSTRING::from(origin);
+                    let h = SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+                    let _ = p4.SetPermissionState(kind, &hs, state, &h);
+                }
+            }
+        }
+    }
+}
+
+fn clear_cookies_for_host(wv: &ICoreWebView2, uri: &str, host: &str) -> bool {
+    let Ok(wv2) = wv.cast::<ICoreWebView2_2>() else {
+        return false;
+    };
+    let Ok(mgr) = (unsafe { wv2.CookieManager() }) else {
+        return false;
+    };
+    if !host.is_empty() {
+        let empty = HSTRING::from("");
+        let dom = HSTRING::from(host);
+        let root_path = HSTRING::from("/");
+        let dot_dom = HSTRING::from(format!(".{host}"));
+        unsafe {
+            let _ = mgr.DeleteCookiesWithDomainAndPath(
+                PCWSTR(empty.as_ptr()),
+                PCWSTR(dom.as_ptr()),
+                PCWSTR(root_path.as_ptr()),
+            );
+            let _ = mgr.DeleteCookiesWithDomainAndPath(
+                PCWSTR(empty.as_ptr()),
+                PCWSTR(dot_dom.as_ptr()),
+                PCWSTR(root_path.as_ptr()),
+            );
+        }
+    }
+    let mgr_cb = mgr.clone();
+    let target_host = host.to_string();
+    let handler = GetCookiesCompletedHandler::create(Box::new(move |err, list_opt| {
+        if err.is_err() {
+            return Ok(());
+        }
+        let Some(list) = list_opt else {
+            return Ok(());
+        };
+        unsafe {
+            let mut count = 0u32;
+            if list.Count(&mut count).is_err() {
+                return Ok(());
+            }
+            for i in 0..count {
+                if let Ok(cookie) = list.GetValueAtIndex(i) {
+                    let should_del = if target_host.is_empty() {
+                        true
+                    } else {
+                        let mut dom_ptr = windows::core::PWSTR::null();
+                        if cookie.Domain(&mut dom_ptr).is_ok() && !dom_ptr.is_null() {
+                            let d = take_pwstr(dom_ptr).trim_start_matches('.').to_ascii_lowercase();
+                            d == target_host
+                                || target_host.ends_with(&format!(".{d}"))
+                                || d.ends_with(&format!(".{target_host}"))
+                        } else {
+                            true
+                        }
+                    };
+                    if should_del {
+                        let _ = mgr_cb.DeleteCookie(&cookie);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }));
+    let uri_h = HSTRING::from(uri);
+    unsafe { mgr.GetCookies(PCWSTR(uri_h.as_ptr()), &handler).is_ok() }
+}
+
+fn attach_download_handler(
+    wv: &ICoreWebView2,
+    tab_id: u64,
+    dl_scope: u64,
+    proxy: EventLoopProxy<IpcEvent>,
+    protect: Arc<AtomicU8>,
+    dl_seq: Arc<AtomicU64>,
+    downloads: Arc<Mutex<Vec<DownloadItem>>>,
+    download_dir_cfg: Arc<RwLock<String>>,
+    ask_where_to_save: Arc<AtomicBool>,
+    main_hwnd: Arc<AtomicIsize>,
+) {
+    let Ok(wv4) = wv.cast::<ICoreWebView2_4>() else {
+        return;
+    };
+    let handler = DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let want_ask = ask_where_to_save.load(Ordering::Relaxed);
+        let _def_guard = if want_ask {
+            DeferralGuard(unsafe { args.GetDeferral().ok() })
+        } else {
+            DeferralGuard(None)
+        };
+        if protect.load(Ordering::Relaxed) >= 2 {
+            unsafe {
+                let _ = args.SetCancel(true);
+            }
+            let _ = proxy.send_event(IpcEvent::Internal(json!({ "op": "__dl_blocked" })));
+            return Ok(());
+        }
+        let op = match unsafe { args.DownloadOperation() } {
+            Ok(o) => o,
+            Err(_) => return Ok(()),
+        };
+        let dl_url = unsafe {
+            let mut ptr = windows::core::PWSTR::null();
+            if op.Uri(&mut ptr).is_ok() && !ptr.is_null() {
+                take_pwstr(ptr)
+            } else {
+                String::new()
+            }
+        };
+        let suggested = unsafe {
+            let mut ptr = windows::core::PWSTR::null();
+            if args.ResultFilePath(&mut ptr).is_ok() && !ptr.is_null() {
+                take_pwstr(ptr)
+            } else {
+                String::new()
+            }
+        };
+        let cfg_dir = download_dir_cfg
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let target_dir = if !cfg_dir.is_empty() {
+            let p = PathBuf::from(&cfg_dir);
+            if p.is_absolute() && (p.is_dir() || fs::create_dir_all(&p).is_ok()) {
+                p
+            } else {
+                let def = downloads_dir();
+                let _ = fs::create_dir_all(&def);
+                def
+            }
+        } else {
+            let def = downloads_dir();
+            let _ = fs::create_dir_all(&def);
+            def
+        };
+        let raw_name = Path::new(&suggested)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                let seg = dl_url
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("download")
+                    .split(['?', '#'])
+                    .next()
+                    .unwrap_or("download");
+                if seg.is_empty() {
+                    "download".to_string()
+                } else {
+                    percent_decode(seg)
+                }
+            });
+        let safe_name = sanitize_filename(&raw_name);
+        let (mut chosen, mut unique_name) = if let Ok(list) = downloads.lock() {
+            unique_download_path(&target_dir, &safe_name, &list)
+        } else {
+            unique_download_path(&target_dir, &safe_name, &[])
+        };
+        if want_ask {
+            let hwnd = main_hwnd.load(Ordering::Relaxed);
+            match win_util::save_file_dialog(hwnd, &target_dir, &unique_name) {
+                Some(picked) => {
+                    chosen = strip_verbatim_prefix(picked);
+                    if let Some(n) = chosen.file_name().and_then(|x| x.to_str()) {
+                        if !n.is_empty() {
+                            unique_name = n.to_string();
+                        }
+                    }
+                }
+                None => {
+                    unsafe {
+                        let _ = args.SetCancel(true);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        let chosen_clean = strip_verbatim_prefix(chosen);
+        let chosen_h = HSTRING::from(chosen_clean.as_path());
+        unsafe {
+            let _ = args.SetResultFilePath(PCWSTR(chosen_h.as_ptr()));
+            let _ = args.SetHandled(true);
+        }
+        let init_total = unsafe {
+            let mut t: i64 = 0;
+            if op.TotalBytesToReceive(&mut t).is_ok() && t > 0 {
+                t as u64
+            } else {
+                0
+            }
+        };
+        let dl_id = dl_seq.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut list) = downloads.lock() {
+            list.push(DownloadItem {
+                id: dl_id,
+                scope: dl_scope,
+                state: 0,
+                got: 0,
+                total: init_total,
+                path: chosen_clean.clone(),
+                name: unique_name,
+                reason: String::new(),
+                url: dl_url.clone(),
+                hist_id: 0,
+            });
+            if list.len() > 96 {
+                list.remove(0);
+            }
+        }
+
+        let last_emit = Arc::new(Mutex::new(
+            Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
+        ));
+        let dls_b = downloads.clone();
+        let proxy_b = proxy.clone();
+        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(op_s) = sender else {
+                return Ok(());
+            };
+            let (got, total) = unsafe {
+                let mut g: i64 = 0;
+                let mut t: i64 = 0;
+                let _ = op_s.BytesReceived(&mut g);
+                let _ = op_s.TotalBytesToReceive(&mut t);
+                (g.max(0) as u64, t.max(0) as u64)
+            };
+            if let Ok(mut list) = dls_b.lock() {
+                if let Some(item) = list.iter_mut().find(|x| x.id == dl_id) {
+                    item.got = got;
+                    if total > 0 {
+                        item.total = total;
+                    }
+                }
+            }
+            let should_emit = last_emit
+                .lock()
+                .ok()
+                .map(|mut prev| {
+                    let now = Instant::now();
+                    if now.duration_since(*prev) >= Duration::from_millis(120)
+                        || (total > 0 && got >= total)
+                    {
+                        *prev = now;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(true);
+            if should_emit {
+                let _ = proxy_b.send_event(IpcEvent::Internal(json!({
+                    "op": "__dl_progress",
+                    "scope": dl_scope
+                })));
+            }
+            Ok(())
+        }));
+
+        let dls_s = downloads.clone();
+        let proxy_s = proxy.clone();
+        let state_handler = StateChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(op_s) = sender else {
+                return Ok(());
+            };
+            let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            if unsafe { op_s.State(&mut st) }.is_err() {
+                return Ok(());
+            }
+            if st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                return Ok(());
+            }
+            let is_completed = st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+            let (real_path, real_size, reason_str) = if is_completed {
+                let p = unsafe {
+                    let mut ptr = windows::core::PWSTR::null();
+                    if op_s.ResultFilePath(&mut ptr).is_ok() && !ptr.is_null() {
+                        Some(strip_verbatim_prefix(PathBuf::from(take_pwstr(ptr))))
+                    } else {
+                        None
+                    }
+                };
+                let sz = p
+                    .as_ref()
+                    .and_then(|path| fs::metadata(path).ok())
+                    .map(|m| m.len());
+                (p, sz, String::new())
+            } else {
+                let mut r = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                let label = if unsafe { op_s.InterruptReason(&mut r) }.is_ok() {
+                    interrupt_reason_label(r)
+                } else {
+                    "Download interrotto".to_string()
+                };
+                (None, None, label)
+            };
+            if let Ok(mut list) = dls_s.lock() {
+                if let Some(item) = list.iter_mut().find(|x| x.id == dl_id) {
+                    if is_completed {
+                        item.state = 1;
+                        item.reason.clear();
+                        if let Some(p) = real_path {
+                            if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
+                                if !n.is_empty() {
+                                    item.name = n.to_string();
+                                }
+                            }
+                            item.path = p;
+                        }
+                        if let Some(sz) = real_size {
+                            item.got = sz;
+                            item.total = sz;
+                        }
+                    } else {
+                        item.state = 2;
+                        item.reason = reason_str;
+                    }
+                }
+            }
+            remove_active_download(dl_id);
+            let _ = proxy_s.send_event(IpcEvent::Internal(json!({
+                "op": "__dl_done",
+                "dlId": dl_id,
+                "completed": is_completed,
+                "scope": dl_scope
+            })));
+            Ok(())
+        }));
+
+        let mut bytes_token = 0i64;
+        let mut state_token = 0i64;
+        unsafe {
+            let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut bytes_token);
+            let _ = op.add_StateChanged(&state_handler, &mut state_token);
+        }
+        let mut cur_st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        let immediate_done = unsafe { op.State(&mut cur_st) }.is_ok()
+            && cur_st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+        if immediate_done {
+            let is_completed = cur_st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+            let reason_str = if is_completed {
+                String::new()
+            } else {
+                let mut r = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                if unsafe { op.InterruptReason(&mut r) }.is_ok() {
+                    interrupt_reason_label(r)
+                } else {
+                    "Download interrotto".to_string()
+                }
+            };
+            unsafe {
+                let _ = op.remove_BytesReceivedChanged(bytes_token);
+                let _ = op.remove_StateChanged(state_token);
+            }
+            if let Ok(mut list) = downloads.lock() {
+                if let Some(item) = list.iter_mut().find(|x| x.id == dl_id) {
+                    if is_completed {
+                        item.state = 1;
+                        item.reason.clear();
+                        if let Ok(meta) = fs::metadata(&item.path) {
+                            item.got = meta.len();
+                            item.total = meta.len();
+                        }
+                    } else {
+                        item.state = 2;
+                        item.reason = reason_str;
+                    }
+                }
+            }
+            let _ = proxy.send_event(IpcEvent::Internal(json!({
+                "op": "__dl_done",
+                "dlId": dl_id,
+                "completed": is_completed,
+                "scope": dl_scope,
+                "tab_id": tab_id
+            })));
+            return Ok(());
+        }
+        ACTIVE_DOWNLOADS.with(|cell| {
+            cell.borrow_mut().insert(
+                dl_id,
+                ActiveDownload {
+                    op: op.clone(),
+                    bytes_token,
+                    state_token,
+                    scope: dl_scope,
+                },
+            );
+        });
+        let _ = proxy.send_event(IpcEvent::Internal(json!({
+            "op": "__dl_started",
+            "scope": dl_scope,
+            "tab_id": tab_id
+        })));
+        Ok(())
+    }));
+    let mut dl_token = 0i64;
+    unsafe {
+        let _ = wv4.add_DownloadStarting(&handler, &mut dl_token);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn attach_webview2_handlers(
     id: u64,
     is_private: bool,
+    dl_scope: u64,
     webview: &WebView,
     proxy: EventLoopProxy<IpcEvent>,
     _only_https: Arc<AtomicBool>,
@@ -4710,13 +7007,86 @@ fn attach_webview2_handlers(
     perm_seq: Arc<AtomicU64>,
     overlay_mode_atomic: Arc<AtomicU8>,
     shield: Arc<shield::ShieldEngine>,
+    site_perms: Arc<RwLock<HashMap<String, config::SitePermEntry>>>,
+    dl_seq: Arc<AtomicU64>,
+    downloads: Arc<Mutex<Vec<DownloadItem>>>,
+    download_dir_cfg: Arc<RwLock<String>>,
+    ask_where_to_save: Arc<AtomicBool>,
+    main_hwnd: Arc<AtomicIsize>,
+    volatile_history: Arc<AtomicBool>,
+    cert_allowlist: Arc<RwLock<HashSet<String>>>,
+    fav_cache: Arc<favicon_cache::FaviconCache>,
 ) {
     let wv = webview.webview();
     let ctrl = webview.controller();
     attach_accelerator_handler(&ctrl, proxy.clone(), false, overlay_mode_atomic.clone());
     context_menu::attach_tab_context_menu(&wv);
+    attach_download_handler(
+        &wv,
+        id,
+        dl_scope,
+        proxy.clone(),
+        protect.clone(),
+        dl_seq,
+        downloads,
+        download_dir_cfg,
+        ask_where_to_save,
+        main_hwnd,
+    );
 
     let mut token = 0i64;
+
+    // ServerCertificateErrorDetected (ICoreWebView2_14): allowlist temporanea di sessione stile Chrome/Brave.
+    if let Ok(wv14) = wv.cast::<ICoreWebView2_14>() {
+        let allow_cert = cert_allowlist;
+        let p_cert = proxy.clone();
+        let cert_handler = ServerCertificateErrorDetectedEventHandler::create(Box::new(
+            move |_sender, args| {
+                let Some(a) = args else {
+                    return Ok(());
+                };
+                let req_uri = unsafe {
+                    let mut ptr = windows::core::PWSTR::null();
+                    if a.RequestUri(&mut ptr).is_ok() && !ptr.is_null() {
+                        take_pwstr(ptr)
+                    } else {
+                        String::new()
+                    }
+                };
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                let _ = unsafe { a.ErrorStatus(&mut status) };
+                let reason = status.0 as i64;
+                let host = shield::extract_host(&req_uri)
+                    .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+                    .unwrap_or_default();
+                let allowed = !host.is_empty()
+                    && allow_cert
+                        .read()
+                        .map(|g| g.contains(&host))
+                        .unwrap_or(false);
+                unsafe {
+                    if allowed {
+                        let _ = a.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
+                    } else {
+                        let _ = a.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
+                    }
+                }
+                if !allowed && !host.is_empty() {
+                    let _ = p_cert.send_event(IpcEvent::Internal(json!({
+                        "op": "__cert_err",
+                        "id": id,
+                        "url": req_uri,
+                        "host": host,
+                        "reason": reason
+                    })));
+                }
+                Ok(())
+            },
+        ));
+        unsafe {
+            let _ = wv14.add_ServerCertificateErrorDetected(&cert_handler, &mut token);
+        }
+    }
 
     // GotFocus: chiude istantaneamente i suggerimenti barra indirizzi quando l'utente clicca sulla pagina web.
     let p_focus = proxy.clone();
@@ -4839,12 +7209,21 @@ fn attach_webview2_handlers(
         let _ = wv.add_NavigationStarting(&nav_start_handler, &mut token);
     }
 
-    // FaviconChanged (ICoreWebView2_15): estrazione nativa favicon senza fetch esterni.
+    // FaviconChanged (ICoreWebView2_15): estrazione nativa favicon con fallback HTTPS + HTML <link>.
     if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
         let p_fav = proxy.clone();
+        let vol_fav = volatile_history.clone();
+        let cache_fav = fav_cache.clone();
         let fav_handler = FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
             if let Some(w) = sender {
-                request_tab_favicon(id, is_private, &w, p_fav.clone(), None);
+                request_tab_favicon(
+                    id,
+                    is_private,
+                    &w,
+                    p_fav.clone(),
+                    Some(cache_fav.clone()),
+                    vol_fav.clone(),
+                );
             }
             Ok(())
         }));
@@ -4853,10 +7232,11 @@ fn attach_webview2_handlers(
         }
     }
 
-    // StatusBarTextChanged (ICoreWebView2_12): disabilita la barra nativa e usa la pillola click-through KASE.
+    // StatusBarTextChanged (ICoreWebView2_12): disabilita la barra nativa e la pagina errore grigia Edge.
     unsafe {
         if let Ok(settings) = wv.Settings() {
             let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetIsBuiltInErrorPageEnabled(false);
         }
     }
     if let Ok(wv12) = wv.cast::<ICoreWebView2_12>() {
@@ -4914,6 +7294,7 @@ fn attach_webview2_handlers(
 
     // NavigationCompleted (successo reale / errori TLS & rete; preserva pagine HTTP 4xx/5xx e Cloudflare)
     let p_done = proxy.clone();
+    let cache_done = fav_cache.clone();
     let done_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         if let Some(a) = args {
             unsafe {
@@ -4935,7 +7316,14 @@ fn attach_webview2_handlers(
                 })));
                 if is_ok {
                     if let Some(w) = sender {
-                        request_tab_favicon(id, is_private, &w, p_done.clone(), None);
+                        request_tab_favicon(
+                            id,
+                            is_private,
+                            &w,
+                            p_done.clone(),
+                            Some(cache_done.clone()),
+                            volatile_history.clone(),
+                        );
                     }
                 }
             }
@@ -4946,20 +7334,31 @@ fn attach_webview2_handlers(
         let _ = wv.add_NavigationCompleted(&done_handler, &mut token);
     }
 
-    // ProcessFailed (distrugge la scheda solo per crash del browser/renderer principale, non GPU TDR o iframe)
+    // ProcessFailed: GPU process exit -> __gpu_reset senza uccidere la scheda; crash renderer -> __crashed.
     let p_crash = proxy.clone();
     let crash_handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
         let mut fatal = true;
+        let mut gpu_exit = false;
         if let Some(a) = args {
             unsafe {
                 let mut kind = Default::default();
                 if a.ProcessFailedKind(&mut kind).is_ok() {
-                    fatal = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
-                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                        gpu_exit = true;
+                        fatal = false;
+                    } else {
+                        fatal = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                            || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                    }
                 }
             }
         }
-        if fatal {
+        if gpu_exit {
+            let _ = p_crash.send_event(IpcEvent::Internal(json!({
+                "op": "__gpu_reset",
+                "id": id
+            })));
+        } else if fatal {
             let _ = p_crash.send_event(IpcEvent::Internal(json!({
                 "op": "__crashed",
                 "id": id
@@ -5032,6 +7431,35 @@ fn attach_webview2_handlers(
                     return Ok(());
                 }
                 let origin = extract_origin(&uri_str);
+                let norm_origin = config::normalize_origin(&origin).unwrap_or_else(|| origin.clone());
+                let saved_state = site_perms
+                    .read()
+                    .ok()
+                    .and_then(|map| {
+                        map.get(&norm_origin).and_then(|e| {
+                            if dev_kind == 1 {
+                                e.microphone
+                            } else {
+                                e.camera
+                            }
+                        })
+                    });
+                if let Some(allow) = saved_state {
+                    let _ = args.SetState(if allow {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    });
+                    if allow {
+                        let _ = p_perm.send_event(IpcEvent::Internal(json!({
+                            "op": "__perm_auto_grant",
+                            "id": id,
+                            "kind": dev_kind,
+                            "origin": origin
+                        })));
+                    }
+                    return Ok(());
+                }
                 let seq = perm_seq.fetch_add(1, Ordering::Relaxed);
                 let deferral = args.GetDeferral().ok();
                 PENDING_PERMS.with(|cell| {
@@ -5205,20 +7633,54 @@ fn load_session_file(data_root: &Path) -> Option<Value> {
     }
 }
 
+fn sync_webview2_doh_local_state(data_root: &Path, enabled: bool) {
+    let targets = [
+        data_root.join("Main").join("EBWebView").join("Local State"),
+        data_root
+            .join("CompatTcp")
+            .join("EBWebView")
+            .join("Local State"),
+    ];
+    for (idx, path) in targets.iter().enumerate() {
+        // Per CompatTcp aggiorna solo se la directory EBWebView esiste già.
+        if idx > 0 && !path.parent().map(|p| p.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let mut root_val = fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| json!({}));
+        let Some(obj) = root_val.as_object_mut() else {
+            continue;
+        };
+        let desired = if enabled {
+            json!({
+                "mode": "secure",
+                "templates": "https://cloudflare-dns.com/dns-query"
+            })
+        } else {
+            json!({
+                "mode": "off",
+                "templates": ""
+            })
+        };
+        if obj.get("dns_over_https") == Some(&desired) {
+            continue;
+        }
+        obj.insert("dns_over_https".to_string(), desired);
+        if let Ok(serialized) = serde_json::to_string(&root_val) {
+            let _ = win_util::atomic_write_file(path, serialized.as_bytes());
+        }
+    }
+}
+
 fn save_session_file(data_root: &Path, payload: &Value) {
-    let _ = fs::create_dir_all(data_root);
     let dst = data_root.join("session.json");
-    let tmp = data_root.join("session.json.tmp");
     let Ok(serialized) = serde_json::to_string(payload) else {
         return;
     };
-    if fs::write(&tmp, serialized).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return;
-    }
-    if fs::rename(&tmp, &dst).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = win_util::atomic_write_file(&dst, serialized.as_bytes());
 }
 
 fn delete_session_file(data_root: &Path) {
@@ -5370,6 +7832,513 @@ fn is_safe_open_ext(path: &Path) -> bool {
     )
 }
 
+fn is_direct_download_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.len() < 10 || s.len() > 4096 {
+        return false;
+    }
+    if s.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return false;
+    }
+    let low = s.to_ascii_lowercase();
+    low.starts_with("https://") || low.starts_with("http://")
+}
+
+fn unix_now_ms_main() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn normalize_download_base_name(filename: &str) -> String {
+    let trimmed = filename.trim().to_ascii_lowercase();
+    let (stem, ext) = split_stem_ext(&trimmed);
+    // Rimuove suffissi Windows di rinomina automatica come " (1)", " (2)" prima dell'estensione.
+    let clean_stem = if let Some(no_paren) = stem.strip_suffix(')') {
+        if let Some(open_idx) = no_paren.rfind(" (") {
+            let digits = &no_paren[open_idx + 2..];
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                no_paren[..open_idx].trim_end()
+            } else {
+                stem
+            }
+        } else {
+            stem
+        }
+    } else {
+        stem
+    };
+    format!("{clean_stem}{ext}")
+}
+
+fn load_downloads_history(data_root: &Path) -> (Vec<DownloadHistoryEntry>, u64) {
+    let path = data_root.join("downloads_history.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return (Vec::new(), 1);
+    };
+    let Ok(v) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
+        return (Vec::new(), 1);
+    };
+    let Some(arr) = v.get("items").and_then(|x| x.as_array()) else {
+        return (Vec::new(), 1);
+    };
+    let mut out = Vec::with_capacity(arr.len().min(400));
+    let mut max_id = 0u64;
+    for item in arr.iter().take(400) {
+        let id = item.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+        let filename = item
+            .get("filename")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id == 0 || filename.is_empty() {
+            continue;
+        }
+        let state = item.get("state").and_then(|x| x.as_u64()).unwrap_or(1) as u8;
+        if state != 1 && state != 2 {
+            continue;
+        }
+        let path_s = item
+            .get("path")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let url = item
+            .get("url")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let total_bytes = item.get("total_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+        let interrupt_reason = item
+            .get("interrupt_reason")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let timestamp_ms = item
+            .get("timestamp_ms")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        if id > max_id {
+            max_id = id;
+        }
+        out.push(DownloadHistoryEntry {
+            id,
+            filename,
+            path: path_s,
+            url,
+            total_bytes,
+            state,
+            interrupt_reason,
+            timestamp_ms,
+        });
+    }
+    out.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms).then(b.id.cmp(&a.id)));
+    // Deduplica automatica al caricamento (mantiene la voce più recente).
+    let mut seen_ids = HashSet::new();
+    let mut seen_paths = HashSet::new();
+    let mut seen_url_bases = HashSet::new();
+    let prev_len = out.len();
+    out.retain(|e| {
+        if !seen_ids.insert(e.id) {
+            return false;
+        }
+        if !e.path.is_empty() && !seen_paths.insert(e.path.to_ascii_lowercase()) {
+            return false;
+        }
+        if !e.url.is_empty() {
+            let key = format!("{}|{}", e.url, normalize_download_base_name(&e.filename));
+            if !seen_url_bases.insert(key) {
+                return false;
+            }
+        }
+        true
+    });
+    if out.len() != prev_len {
+        save_downloads_history(data_root, &out);
+    }
+    (out, max_id.saturating_add(1))
+}
+
+fn save_downloads_history(data_root: &Path, items: &[DownloadHistoryEntry]) {
+    let dst = data_root.join("downloads_history.json");
+    let arr: Vec<Value> = items
+        .iter()
+        .take(400)
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "filename": e.filename,
+                "path": e.path,
+                "url": e.url,
+                "total_bytes": e.total_bytes,
+                "state": e.state,
+                "interrupt_reason": e.interrupt_reason,
+                "timestamp_ms": e.timestamp_ms
+            })
+        })
+        .collect();
+    let payload = json!({ "version": 1, "items": arr });
+    let Ok(serialized) = serde_json::to_string_pretty(&payload) else {
+        return;
+    };
+    let _ = win_util::atomic_write_file(&dst, serialized.as_bytes());
+}
+
+#[cfg(target_os = "windows")]
+fn download_direct_winhttp(
+    url: &str,
+    dest_path: &Path,
+    dl_id: u64,
+    scope: u64,
+    cancel_flag: &Arc<AtomicBool>,
+    downloads: &Arc<Mutex<Vec<DownloadItem>>>,
+    proxy: &EventLoopProxy<IpcEvent>,
+) -> Result<u64, String> {
+    use std::ffi::{c_void, OsStr};
+    use std::io::Write;
+    use std::os::windows::ffi::OsStrExt;
+
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let (is_https, rest) = if lower.starts_with("https://") {
+        (true, &trimmed[8..])
+    } else if lower.starts_with("http://") {
+        (false, &trimmed[7..])
+    } else {
+        return Err("URL non supportato".to_string());
+    };
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let authority = authority.split(['?', '#']).next().unwrap_or(authority);
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let default_port = if is_https { 443u16 } else { 80u16 };
+    let (host, port) = if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return Err("Host non valido".to_string());
+        };
+        let h = &authority[..=end];
+        let p = authority
+            .get(end + 1..)
+            .and_then(|s| s.strip_prefix(':'))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        (h, p)
+    } else if let Some((h, p_str)) = authority.split_once(':') {
+        let Ok(p) = p_str.parse::<u16>() else {
+            return Err("Porta non valida".to_string());
+        };
+        (h, p)
+    } else {
+        (authority, default_port)
+    };
+    if host.is_empty() || host.len() > 253 {
+        return Err("Host non valido".to_string());
+    }
+    let path_clean = path_and_query.split('#').next().unwrap_or("/");
+    let path_clean = if path_clean.is_empty() { "/" } else { path_clean };
+
+    #[link(name = "winhttp")]
+    extern "system" {
+        fn WinHttpOpen(
+            psz_agent_w: *const u16,
+            dw_access_type: u32,
+            psz_proxy_w: *const u16,
+            psz_proxy_bypass_w: *const u16,
+            dw_flags: u32,
+        ) -> *mut c_void;
+        fn WinHttpSetTimeouts(
+            h_internet: *mut c_void,
+            n_resolve_timeout: i32,
+            n_connect_timeout: i32,
+            n_send_timeout: i32,
+            n_receive_timeout: i32,
+        ) -> i32;
+        fn WinHttpConnect(
+            h_session: *mut c_void,
+            pswz_server_name: *const u16,
+            n_server_port: u16,
+            dw_reserved: u32,
+        ) -> *mut c_void;
+        fn WinHttpOpenRequest(
+            h_connect: *mut c_void,
+            pwsz_verb: *const u16,
+            pwsz_object_name: *const u16,
+            pwsz_version: *const u16,
+            pwsz_referrer: *const u16,
+            ppwsz_accept_types: *const *const u16,
+            dw_flags: u32,
+        ) -> *mut c_void;
+        fn WinHttpSetOption(
+            h_internet: *mut c_void,
+            dw_option: u32,
+            lp_buffer: *const c_void,
+            dw_buffer_length: u32,
+        ) -> i32;
+        fn WinHttpSendRequest(
+            h_request: *mut c_void,
+            lpsz_headers: *const u16,
+            dw_headers_length: u32,
+            lp_optional: *const c_void,
+            dw_optional_length: u32,
+            dw_total_length: u32,
+            dw_context: usize,
+        ) -> i32;
+        fn WinHttpReceiveResponse(h_request: *mut c_void, lp_reserved: *mut c_void) -> i32;
+        fn WinHttpQueryHeaders(
+            h_request: *mut c_void,
+            dw_info_level: u32,
+            pwsz_name: *const u16,
+            lp_buffer: *mut c_void,
+            lpdw_buffer_length: *mut u32,
+            lpdw_index: *mut u32,
+        ) -> i32;
+        fn WinHttpQueryDataAvailable(
+            h_request: *mut c_void,
+            lpdw_number_of_bytes_available: *mut u32,
+        ) -> i32;
+        fn WinHttpReadData(
+            h_request: *mut c_void,
+            lp_buffer: *mut c_void,
+            dw_number_of_bytes_to_read: u32,
+            lpdw_number_of_bytes_read: *mut u32,
+        ) -> i32;
+        fn WinHttpCloseHandle(h_internet: *mut c_void) -> i32;
+    }
+
+    struct WhHandle(*mut c_void);
+    impl Drop for WhHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = WinHttpCloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+    const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+    const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
+    const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+    const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+    const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+    const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: u32 = 2;
+
+    let wide = |s: &str| -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() };
+    let ua = wide("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36");
+    let host_w = wide(host);
+    let verb_w = wide("GET");
+    let path_w = wide(path_clean);
+    let headers_w = wide("Accept: */*\r\n");
+
+    let session = WhHandle(unsafe {
+        WinHttpOpen(
+            ua.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    });
+    if session.0.is_null() {
+        return Err("Errore inizializzazione rete".to_string());
+    }
+    unsafe {
+        let _ = WinHttpSetTimeouts(session.0, 10_000, 15_000, 30_000, 60_000);
+    }
+
+    let connect = WhHandle(unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) });
+    if connect.0.is_null() {
+        return Err("Impossibile connettersi al server".to_string());
+    }
+
+    let flags = if is_https { WINHTTP_FLAG_SECURE } else { 0 };
+    let request = WhHandle(unsafe {
+        WinHttpOpenRequest(
+            connect.0,
+            verb_w.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        )
+    });
+    if request.0.is_null() {
+        return Err("Errore creazione richiesta".to_string());
+    }
+
+    let redir_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    unsafe {
+        let _ = WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            &redir_policy as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+
+    if unsafe {
+        WinHttpSendRequest(
+            request.0,
+            headers_w.as_ptr(),
+            (headers_w.len().saturating_sub(1)) as u32,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        )
+    } == 0
+    {
+        return Err("Errore di rete".to_string());
+    }
+    if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+        return Err("Nessuna risposta dal server".to_string());
+    }
+
+    let mut status_code: u32 = 0;
+    let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+    if unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status_code as *mut u32 as *mut c_void,
+            &mut status_len,
+            std::ptr::null_mut(),
+        )
+    } == 0
+        || !(200..=299).contains(&status_code)
+    {
+        return Err(format!("Errore HTTP {status_code}"));
+    }
+
+    let mut total_bytes: u64 = 0;
+    let mut cl_buf = [0u16; 64];
+    let mut cl_bytes = (cl_buf.len() * 2) as u32;
+    if unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            std::ptr::null(),
+            cl_buf.as_mut_ptr() as *mut c_void,
+            &mut cl_bytes,
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
+        let chars = (cl_bytes as usize / 2).min(cl_buf.len());
+        let cl_str = String::from_utf16_lossy(&cl_buf[..chars]);
+        if let Ok(parsed) = cl_str.trim_matches('\0').trim().parse::<u64>() {
+            total_bytes = parsed;
+        }
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let part_path = PathBuf::from(format!("{}.kasepart", dest_path.display()));
+    let mut file = match fs::File::create(&part_path) {
+        Ok(f) => f,
+        Err(_) => return Err("Impossibile scrivere il file".to_string()),
+    };
+
+    let mut got: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut last_emit = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
+
+    loop {
+        if cancel_flag.load(Ordering::Relaxed) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err("Annullato".to_string());
+        }
+        let mut avail: u32 = 0;
+        if unsafe { WinHttpQueryDataAvailable(request.0, &mut avail) } == 0 {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err("Errore lettura dati".to_string());
+        }
+        if avail == 0 {
+            break;
+        }
+        let to_read = (avail as usize).min(buf.len());
+        let mut read: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                request.0,
+                buf.as_mut_ptr() as *mut c_void,
+                to_read as u32,
+                &mut read,
+            )
+        } == 0
+        {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err("Connessione interrotta".to_string());
+        }
+        if read == 0 {
+            break;
+        }
+        if file.write_all(&buf[..read as usize]).is_err() {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err("Errore scrittura su disco".to_string());
+        }
+        got = got.saturating_add(read as u64);
+        if let Ok(mut list) = downloads.lock() {
+            if let Some(item) = list.iter_mut().find(|x| x.id == dl_id) {
+                item.got = got;
+                if total_bytes > 0 {
+                    item.total = total_bytes;
+                }
+            }
+        }
+        let now = Instant::now();
+        if now.duration_since(last_emit) >= Duration::from_millis(120) {
+            last_emit = now;
+            let _ = proxy.send_event(IpcEvent::Internal(json!({
+                "op": "__dl_progress",
+                "scope": scope
+            })));
+        }
+    }
+
+    if file.flush().is_err() {
+        drop(file);
+        let _ = fs::remove_file(&part_path);
+        return Err("Errore salvataggio file".to_string());
+    }
+    drop(file);
+    if fs::rename(&part_path, dest_path).is_err() {
+        let _ = fs::remove_file(dest_path);
+        if fs::rename(&part_path, dest_path).is_err() {
+            let _ = fs::remove_file(&part_path);
+            return Err("Impossibile finalizzare il file".to_string());
+        }
+    }
+    Ok(got)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn download_direct_winhttp(
+    _url: &str,
+    _dest_path: &Path,
+    _dl_id: u64,
+    _scope: u64,
+    _cancel_flag: &Arc<AtomicBool>,
+    _downloads: &Arc<Mutex<Vec<DownloadItem>>>,
+    _proxy: &EventLoopProxy<IpcEvent>,
+) -> Result<u64, String> {
+    Err("Non supportato".to_string())
+}
+
 fn content_type(rel: &str) -> &'static str {
     if rel.ends_with(".html") {
         "text/html; charset=utf-8"
@@ -5399,9 +8368,7 @@ fn local_data_dir() -> PathBuf {
 }
 
 fn downloads_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .map(|p| PathBuf::from(p).join("Downloads"))
-        .unwrap_or_else(std::env::temp_dir)
+    win_util::default_downloads_dir()
 }
 
 fn load_window_icon() -> Option<Icon> {
@@ -5909,9 +8876,16 @@ fn open_file_default(_path: &Path) -> bool {
 
 #[cfg(target_os = "windows")]
 fn reveal_in_explorer(path: &Path) {
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
-    if let Some(p) = path.to_str() {
-        let _ = Command::new("explorer.exe").arg(format!("/select,{p}")).spawn();
+    let clean = strip_verbatim_prefix(path.to_path_buf());
+    if let Some(p) = clean.to_str() {
+        if p.is_empty() || p.chars().any(|c| c == '"' || c.is_control()) {
+            return;
+        }
+        let _ = Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{p}\""))
+            .spawn();
     }
 }
 

@@ -4,5 +4,7 @@
 *.log
 *.zip
 KASE.exe.WebView2/
+assets_raw/
+ui/candidates/
 .DS_Store
 Thumbs.db
